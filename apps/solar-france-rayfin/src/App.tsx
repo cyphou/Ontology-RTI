@@ -20,6 +20,7 @@ import {
     type SignalThresholdRecord,
 } from "@/services/ontology-data.service";
 import { isDataAgentConfigured, queryDataAgent } from "@/services/data-agent.service";
+import { queryFabricIq } from "../../shared/fabric-iq";
 import {
     fetchLiveTelemetry,
     fetchAnomalyScores,
@@ -80,7 +81,7 @@ type SolarPlantSite = {
 };
 
 type AskResult = {
-    source: "fabriciq" | "ontology" | "local";
+    source: "power-bi-fabric-iq" | "data-agent" | "ontology" | "local";
     summary: string;
     generatedAt: string;
     queryText?: string;
@@ -666,7 +667,24 @@ function useLiveTelemetry(): { turbines: PlantTelemetry[]; sites: SolarPlantSite
     return snapshot;
 }
 
-async function askFabricIQ(question: string, context: Record<string, unknown>): Promise<AskResult> {
+const fabricIqUrl = import.meta.env.VITE_FABRIC_IQ_URL?.trim();
+
+export async function askFabricIQ(question: string, context: Record<string, unknown>, url = fabricIqUrl): Promise<AskResult> {
+    if (!url?.trim()) return askLegacy(question, context);
+
+    try {
+        const { answer, evidence } = await queryFabricIq(url, question);
+        return { source: "power-bi-fabric-iq", summary: answer, evidence, generatedAt: new Date().toISOString() };
+    } catch {
+        const result = await askLegacy(question, context);
+        return {
+            ...result,
+            fallbackReason: ["Power BI Fabric IQ gateway failed", result.fallbackReason].filter(Boolean).join("; "),
+        };
+    }
+}
+
+async function askLegacy(question: string, context: Record<string, unknown>): Promise<AskResult> {
     const telemetry = (context.telemetry as PlantTelemetry[] | undefined) ?? [];
     const intent = classifyAskIntent(question);
     let dataAgentFailed = false;
@@ -690,7 +708,7 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
         try {
             const agent = await queryDataAgent(question, context);
             return {
-                source: "fabriciq",
+                source: "data-agent",
                 summary: agent.summary,
                 generatedAt: new Date().toISOString(),
                 queryText: agent.queryText,
@@ -732,7 +750,9 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
 // Human-readable provenance for an answer's backing engine.
 export function sourceLabel(source: AskResult["source"]): string {
     switch (source) {
-        case "fabriciq":
+        case "power-bi-fabric-iq":
+            return "Power BI Fabric IQ";
+        case "data-agent":
             return "Fabric Data Agent (live)";
         case "ontology":
             return "Ontology-grounded engine";
@@ -1834,7 +1854,7 @@ function App() {
             const signature = `${turbines.length}:${alarmsNow}:${warningsNow}:${Math.round(fleetKwNow / 50)}:${selected.id}`;
             const cacheKey = `${normalizeAskQuestion(trimmed)}|${signature}`;
             const now = Date.now();
-            const cached = askCacheRef.current.get(cacheKey);
+            const cached = fabricIqUrl ? undefined : askCacheRef.current.get(cacheKey);
             if (cached && now - cached.at <= ASK_CACHE_TTL_MS) {
                 const cachedResult = { ...cached.result, cacheHit: true };
                 setAskResult(cachedResult);
@@ -1890,7 +1910,7 @@ function App() {
             });
 
             const storable = { ...result, cacheHit: false };
-            askCacheRef.current.set(cacheKey, { at: now, result: storable });
+            if (!fabricIqUrl) askCacheRef.current.set(cacheKey, { at: now, result: storable });
             if (askCacheRef.current.size > 80) {
                 const oldest = askCacheRef.current.keys().next().value as string | undefined;
                 if (oldest) {
@@ -2879,9 +2899,11 @@ function App() {
                                     }
                                 >
                                     <p className="text-xs text-slate-400">
-                                        {isDataAgentConfigured()
-                                            ? "Routed to the deployed Fabric Data Agent (Lakehouse/Eventhouse), with a local fallback."
-                                            : "Answered by a deterministic in-browser engine grounded in simulated telemetry, ontology sites, and dispatch-note history. Set VITE_DATA_AGENT_URL to route to a real Fabric Data Agent."}
+                                        {fabricIqUrl
+                                            ? "Power BI Fabric IQ is tried first. If unavailable, the answer is labeled with its fallback source."
+                                            : isDataAgentConfigured()
+                                                ? "Routed to the deployed Fabric Data Agent (Lakehouse/Eventhouse), with a local fallback."
+                                                : "Uses the ontology-grounded or local engine. Configure Power BI Fabric IQ or a Fabric Data Agent for live answers."}
                                     </p>
                                     <textarea
                                         value={question}
@@ -2917,7 +2939,7 @@ function App() {
                                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                                                 <span>Source: {sourceLabel(askResult.source)}</span>
                                                 <span className="flex items-center gap-2">
-                                                    {askResult.source === "fabriciq" && askResult.transport && (
+                                                    {askResult.source === "data-agent" && askResult.transport && (
                                                         <span>Transport: {askResult.transport.toUpperCase()}</span>
                                                     )}
                                                     {askResult.fallbackReason && <span>Fallback: {askResult.fallbackReason}</span>}
@@ -2946,7 +2968,7 @@ function App() {
                                                         <span className="truncate text-slate-400" title={h.question}>{h.question}</span>
                                                         <span className="flex items-center gap-2 text-slate-400">
                                                             <span>{sourceLabel(h.source)}</span>
-                                                            {h.source === "fabriciq" && h.transport && <span>{h.transport.toUpperCase()}</span>}
+                                                            {h.source === "data-agent" && h.transport && <span>{h.transport.toUpperCase()}</span>}
                                                             {h.fallbackReason && <span>fallback:{h.fallbackReason}</span>}
                                                             <span>{h.latencyMs}ms</span>
                                                             {h.cacheHit && <span>cached</span>}

@@ -5,7 +5,8 @@
 // </copyright>
 //-----------------------------------------------------------------------
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { askFabricIQ } from "@/App";
 import { forecastDetail, anomalyScore, parseHash, newlyAlarmed, sourceLabel, signalState, derivePlantStatus, thresholdRows, formatBand, donutSegments, applyThresholdOverrides, clearThresholdOverrides, summarizeSites, forecastEscalation, simulateScenario, derivePriority, recommendComponent, recommendComponentStable, currentShiftByHour } from "@/App";
 import { classifyAskIntent, normalizeAskQuestion } from "@/services/ask-routing.service";
 
@@ -110,7 +111,8 @@ describe("parseHash", () => {
 
 describe("sourceLabel", () => {
     it("labels a live Data Agent answer", () => {
-        expect(sourceLabel("fabriciq")).toMatch(/Data Agent/i);
+        expect(sourceLabel("data-agent")).toMatch(/Data Agent/i);
+        expect(sourceLabel("power-bi-fabric-iq")).toBe("Power BI Fabric IQ");
     });
 
     it("labels an ontology-grounded answer", () => {
@@ -132,6 +134,33 @@ describe("classifyAskIntent", () => {
     it("routes operational triage prompts to fastpath", () => {
         expect(classifyAskIntent("Any units in alarm right now?")).toBe("ops-fastpath");
         expect(classifyAskIntent("What is the hottest unit temperature?")).toBe("ops-fastpath");
+    });
+
+    describe("Ask IQ gateway routing", () => {
+        const url = "https://iq.example.test/ask";
+        const question = "Any units in alarm right now?";
+        afterEach(() => vi.unstubAllGlobals());
+
+        it("prioritizes the gateway even over the local fast path and sends only the question", async () => {
+            const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ answer: "One unit" })));
+            vi.stubGlobal("fetch", fetchMock);
+            expect(await askFabricIQ(question, { telemetry: [plant(40, 80)] }, url)).toMatchObject({
+                source: "power-bi-fabric-iq", summary: "One unit", evidence: [],
+            });
+            expect(fetchMock).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({
+                method: "POST", credentials: "include", body: JSON.stringify({ question }),
+            }));
+        });
+
+        it("uses the legacy local fast path with no gateway and labels fallback after a gateway error", async () => {
+            const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+            vi.stubGlobal("fetch", fetchMock);
+            expect(await askFabricIQ(question, {}, "")).toMatchObject({ source: "local", fallbackReason: "ops-fastpath" });
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(await askFabricIQ(question, {}, url)).toMatchObject({
+                source: "local", fallbackReason: "Power BI Fabric IQ gateway failed; ops-fastpath",
+            });
+        });
     });
 
     it("routes analytical prompts to analytics", () => {

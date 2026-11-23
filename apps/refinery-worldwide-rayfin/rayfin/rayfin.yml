@@ -9,6 +9,7 @@ services:
     allowedRedirectUris:
       - http://localhost:5173
       - https://quiet-smoke-721dc7405e-westcentralus.webapp.msit.fabricapps.net
+      - https://dual-poppy-e95723936e-centralus.webapp.fabricapps.net
   data:
     enabled: true
     dialect: mssql

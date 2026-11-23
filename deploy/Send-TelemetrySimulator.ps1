@@ -12,6 +12,7 @@
       - ITAsset:            ServerMetric  (CPU%, Memory%, DiskIOPS, NetworkMbps)
       - WindTurbine:        TurbineReading (WindSpeed, PowerOutput, RotorRPM, PitchAngle)
       - Healthcare:         PatientVitals (HeartRate, BP, Temperature, SpO2, RespRate)
+    - SolarFarm:          SolarTelemetryRaw (ArrayId, PlantId, SensorId, SensorType, Value, Unit)
 
     PREREQUISITES:
       - pip install azure-eventhub   (or use --RestOnly for pure REST/HTTP fallback)
@@ -23,6 +24,9 @@
 
 .PARAMETER OntologyType
     Domain key for event shape.
+
+.PARAMETER DataFolder
+    CSV folder used by the SolarFarm simulator to choose valid array and sensor IDs.
 
 .PARAMETER EventCount
     Total number of events to send (default: 100).
@@ -40,9 +44,10 @@ param(
     [Parameter(Mandatory=$true)]
     [string]$ConnectionString,
 
-    [ValidateSet("OilGasRefinery","SmartBuilding","ManufacturingPlant","ITAsset","WindTurbine","Healthcare")]
+    [ValidateSet("OilGasRefinery","SmartBuilding","ManufacturingPlant","ITAsset","WindTurbine","Healthcare","SolarFarm")]
     [string]$OntologyType = "OilGasRefinery",
 
+    [string]$DataFolder,
     [int]$EventCount = 100,
     [int]$IntervalMs = 1000,
     [int]$BatchSize = 10
@@ -165,6 +170,36 @@ function New-HealthcareEvent {
     }
 }
 
+function New-SolarFarmEvent {
+    if (-not $script:SolarFarmArrays) {
+        $solarData = if ($DataFolder) { $DataFolder } else { Join-Path (Split-Path -Parent $PSScriptRoot) "ontologies\SolarFarm\data" }
+        $script:SolarFarmArrays = @(Import-Csv (Join-Path $solarData "DimSolarArray.csv"))
+        $script:SolarFarmSensors = @(Import-Csv (Join-Path $solarData "DimSensor.csv"))
+        if (-not $script:SolarFarmArrays.Count -or -not $script:SolarFarmSensors.Count) { throw "SolarFarm simulator needs DimSolarArray.csv and DimSensor.csv in $solarData" }
+    }
+
+    $array = $script:SolarFarmArrays | Get-Random
+    $sensor = @($script:SolarFarmSensors | Where-Object { $_.ArrayId -eq $array.ArrayId }) | Get-Random
+    if (-not $sensor) { $sensor = $script:SolarFarmSensors | Get-Random }
+    $minimum = if ([string]::IsNullOrWhiteSpace($sensor.MinThreshold)) { 0.0 } else { [double]$sensor.MinThreshold }
+    $maximum = if ([string]::IsNullOrWhiteSpace($sensor.MaxThreshold)) { $minimum + 1.0 } else { [double]$sensor.MaxThreshold }
+    if ($maximum -le $minimum) { $maximum = $minimum + 1.0 }
+
+    $isAnomaly = (Get-Random -Maximum 100) -lt 4
+    $value = if ($isAnomaly) { [math]::Round($maximum + [math]::Max(($maximum - $minimum) * 0.15, 1.0), 2) } else { Get-RandomDouble -Min $minimum -Max $maximum }
+    return @{
+        Timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        ArrayId = $array.ArrayId
+        PlantId = $array.PlantId
+        SensorId = $sensor.SensorId
+        SensorType = $sensor.SensorType
+        Value = $value
+        Unit = $sensor.Unit
+        Quality = if ($isAnomaly) { "Bad" } else { @("Good", "Good", "Good", "Suspect") | Get-Random }
+        IsAnomaly = $isAnomaly
+    }
+}
+
 # ── Event generator dispatcher ──────────────────────────────────────────────
 $generators = @{
     OilGasRefinery     = { New-OilGasEvent }
@@ -173,6 +208,7 @@ $generators = @{
     ITAsset            = { New-ITAssetEvent }
     WindTurbine        = { New-WindTurbineEvent }
     Healthcare         = { New-HealthcareEvent }
+    SolarFarm          = { New-SolarFarmEvent }
 }
 
 $generator = $generators[$OntologyType]

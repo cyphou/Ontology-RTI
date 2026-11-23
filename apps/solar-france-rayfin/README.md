@@ -27,11 +27,18 @@ all fallback-safe:
 |------|-------|------------|---------------------|
 | **Fabric host + client** | `src/lib/fabric-client.ts`, `src/fabric.generated.ts`, `fabric.yaml` | Provisioned by `rayfin` (workspace / item / tenant IDs land in `.env.local`); `getFabricClient()` proxies to the Fabric host via `postMessage` | Client no-ops locally |
 | **Live telemetry** | `src/services/live-telemetry.service.ts` | Set `VITE_LIVE_TELEMETRY_MODEL` to the deployed **SolarFarm** semantic model — DAX (Direct Lake over the Lakehouse) pulls real plant readings | Synthetic `buildFarm()` generator |
-| **Data Agent** | `src/services/data-agent.service.ts` | Set `VITE_DATA_AGENT_URL` — "Ask Fabric IQ" routes to the deployed Fabric Data Agent (source `fabriciq`) | Ontology-grounded engine (`ontology`), then pure offline engine (`local`) |
+| **Power BI Fabric IQ** | `src/App.tsx` | Set `VITE_FABRIC_IQ_URL` to an approved orchestration gateway; Ask Fabric IQ tries it first | Legacy Ask routing |
+| **Data Agent** | `src/services/data-agent.service.ts` | Set `VITE_DATA_AGENT_URL` for Scenario Lab and legacy Ask routing | Ontology-grounded engine, then local engine; quick operational prompts use the local fast path |
 
-The header badge and answer footers label the active source honestly
-(`Fabric Data Agent (live)` / `Ontology-grounded engine` / `Local engine (offline)`), and
-flag telemetry as **simulated** until `VITE_LIVE_TELEMETRY_MODEL` is set.
+Set the optional `VITE_FABRIC_IQ_URL` in `.env.local` and restart or rebuild. The browser sends
+an authenticated JSON `POST` with `credentials: include` and only `{ "question": "…" }`;
+it does not attach telemetry or metrics. The gateway must authenticate the session and return
+`{ "answer": "nonblank text", "evidence": ["optional source note"] }`. For cross-origin use,
+allow credentialed CORS from the app origin. Do not put credentials in any `VITE_` variable.
+
+Answers label **Power BI Fabric IQ**, **Fabric Data Agent**, **Ontology-grounded engine**, or
+**Local engine** as the source, and indicate when the IQ gateway failed and legacy routing took over.
+Scenario Lab is unchanged. Telemetry remains **simulated** until `VITE_LIVE_TELEMETRY_MODEL` is set.
 
 > `fabric.yaml` and `src/fabric.generated.ts` are intentionally empty stubs until a real
 > semantic-model connection is wired — this is by design, not a missing step. The Rayfin
@@ -71,6 +78,48 @@ VITE_DATA_AGENT_URL=<data-agent-endpoint>
 ```
 
 With neither set, the app is fully functional on synthetic data — no Fabric round-trips.
+
+## RTI + Ontology demo
+
+The SolarFarm deployment creates the end-to-end real-time path:
+
+```text
+Custom App Eventstream -> SolarTelemetryRaw (Bronze)
+                       -> Update Policy -> ArrayReading (curated telemetry)
+                                        -> ArrayTelemetry (Ontology time series)
+```
+
+`Deploy-KqlTables.ps1` also seeds the six RTI tables. The raw stream table has a 3-day retention
+window; curated RTI tables keep 30 days with a 7-day hot cache. The update policies are
+non-transactional so a transformation issue cannot block raw event ingestion. They only project
+the incoming event, which keeps them compatible with Kusto streaming ingestion.
+
+Deploy the domain into a Fabric workspace:
+
+```powershell
+.\Deploy-Ontology.ps1 -WorkspaceId "<workspace-id>" -OntologyType SolarFarm
+```
+
+In the deployed `SolarFarmTelemetryStream` Eventstream, open the **Custom App** source and copy its
+connection string. Paste it directly into a secure prompt; never commit it or write it to a dotenv
+file. In a PowerShell session:
+
+```powershell
+$secret = Read-Host "Eventstream Custom App connection string" -AsSecureString
+$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+try { $connection = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
+finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+.\deploy\Send-TelemetrySimulator.ps1 -ConnectionString $connection -OntologyType SolarFarm -EventCount 300 -IntervalMs 500
+Remove-Variable connection, secret
+```
+
+The simulator chooses valid array, plant and sensor IDs and respects each sensor's CSV thresholds.
+Live events flow into `SolarTelemetryRaw`; the Update Policies fan them out to the RTI dashboard
+and the ontology's `ArrayTelemetry` time series. The app's live-telemetry panel reads the
+Direct Lake semantic model; it does not send events to the Eventstream.
+
+> `FactEnergyProduction.csv` contains only one distinct date. The live chart comes from the
+> Eventstream-backed `ArrayTelemetry` table; do not interpret the CSV seed as a historical trend.
 
 
 ## Related

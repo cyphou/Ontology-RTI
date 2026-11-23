@@ -1,6 +1,25 @@
 
 # Wind Turbine Rayfin App
 
+The app opens on **Vision Vent**, a sky-blue overview of fleet wind speed, power
+output and turbine health, with quick links to the Power BI report, fleet
+report, 3D map and Ask Fabric IQ.
+The same sky-blue, white and navy palette is used across the app; status colors
+remain green, amber and red, and the 3D scenes retain their dark backgrounds.
+**Fleet Report** is an interactive, Power BI Desktop-inspired web page: filter
+the current telemetry snapshot by wind farm or turbine status, select a farm in
+the output chart, or open a turbine's digital twin from the readings table.
+Both views label the source as Fabric telemetry or simulated telemetry. The web
+report is separate from the Power BI report artifact.
+The **Power BI** navigation view can embed a configured report using the viewer's
+Power BI session and preserving report permissions and row-level security. Set
+`VITE_POWERBI_REPORT_ID` and `VITE_POWERBI_WORKSPACE_ID` in an ignored local
+`.env` file, and optionally `VITE_POWERBI_EMBED_HOST` and
+`VITE_POWERBI_EMBED_CONFIG` for the report's environment. These values are
+visible in the built client and must not contain credentials. The Fabric app
+session is not a Power BI access token: automatic authentication can still
+require a separate sign-in, especially when browser cookies are restricted.
+
 <p align="center">
    <img src="https://img.shields.io/badge/Microsoft%20Fabric-742774?style=for-the-badge&logo=microsoftfabric&logoColor=white" alt="Microsoft Fabric"/>
    <img src="https://img.shields.io/badge/Rayfin-Fabric%20Apps-0078D4?style=for-the-badge" alt="Rayfin"/>
@@ -16,7 +35,7 @@
 </p>
 
 <p align="center">
-   <b>Geo Wind Twin Command Center</b> — an ontology-grounded, 3D digital-twin command center for
+   <b>Geo Wind Twin Command Center</b> — an ontology-inspired, 3D digital-twin command center for
    multi-site wind fleets, built on <b>Microsoft Fabric</b> + <b>Rayfin</b>, and <b>fallback-safe by design</b>.
 </p>
 
@@ -79,7 +98,8 @@ Match the **best technician** on skills, site and load, raise a tracked work ord
 <td>
 
 ### 🤖 Ask Fabric IQ
-**Natural-language**, ontology-grounded answers with a fleet-health snapshot and honest source labeling.
+Ask natural-language questions through a configured Power BI gateway, or use a
+clearly labeled operational fallback when the gateway is unavailable.
 
 </td>
 <td>
@@ -93,7 +113,9 @@ Output **trends, deltas and the power curve**, plus an exportable **mission repo
 <td colspan="2">
 
 ### 🛟 Fallback-safe by design
-Runs fully on a **synthetic telemetry generator** and a local engine offline, then **lights up live data** the moment Fabric connection aliases are set — no code changes.
+Runs on a **synthetic telemetry generator** and a local engine when Fabric
+connections are unavailable. A configured semantic-model alias can supply
+telemetry; freshness depends on the source and its ingestion pipeline.
 
 </td>
 </tr>
@@ -112,7 +134,7 @@ Runs fully on a **synthetic telemetry generator** and a local engine offline, th
 |---|---|
 | **Native Fabric hosting** | Renders the full 3D Three.js command center *inside* the Fabric shell — a real SPA, not a tile |
 | **`rayfin` CLI provisioning** | Writes workspace / item / tenant IDs into `.env.local` so the app finds its workspace |
-| **`postMessage` host bridge** | `getFabricClient()` reaches Fabric data (semantic model, Data Agent, ontology) without custom auth plumbing |
+| **`postMessage` host bridge** | `getFabricClient()` queries a configured semantic model; Fabric IQ requires a separate authenticated gateway |
 | **One-command deploy** | `rayfin up` builds and ships the static app to the Fabric workspace |
 | **Fallback-safe scaffolding** | Cleanly degrades to synthetic telemetry + a local engine when connections are unset — demos never break |
 | **Reusable app template** | The same shell + demo engine power the Solar and Refinery variants from per-domain manifests |
@@ -149,7 +171,7 @@ Wind-farm operations teams often monitor telemetry, alarms, and maintenance cont
 This pattern is reusable beyond Wind Turbine. Rayfin apps can be connected to:
 - Real-Time Intelligence (RTI) — Eventhouse/KQL as the telemetry backend for live and near-real-time signals
 - Ontology + Graph model as the backbone for the digital twin (asset topology, component/device relationships)
-- Ontology Data Agent endpoints for natural-language, ontology-grounded Q&A
+- A Fabric Data Agent endpoint for optional Q&A, separate from Fabric IQ
 - Semantic Models for live telemetry aggregation and KPI querying
 - Ontology-backed entities for writeback workflows (notes, dispatch, configuration)
 
@@ -169,19 +191,20 @@ flowchart LR
 
       subgraph Fabric["☁️ Microsoft Fabric"]
          H["🔌 Host Bridge"]
-         R["📡 RTI · Eventhouse / KQL"]
          S["📊 Semantic Model"]
-         O["🕸️ Ontology + Graph"]
+         I["🤖 Fabric IQ MCP"]
          D["💬 Data Agent"]
-         B["🗄️ TurbineDevice"]
+         B["🗄️ Rayfin app data"]
       end
 
       A --> H
-      H --> R
       H --> S
-      H --> O
-      H --> D
-      H --> B
+      A --> B
+      Q --> GW["🔐 Fabric IQ gateway · delegated OAuth"]
+      GW --> I
+      I --> S
+      Q -. optional .-> DG["🔐 Data Agent gateway"]
+      DG -.-> D
 
       subgraph Fallback["🛟 Fallback-safe"]
          G["🎲 Synthetic Telemetry"]
@@ -198,11 +221,12 @@ flowchart LR
       style P fill:#1E2A38,color:#E7EDF5,stroke:#FB7185
       style Q fill:#1E2A38,color:#E7EDF5,stroke:#FBBF24
       style H fill:#742774,color:#fff,stroke:#742774
-      style R fill:#0f2230,color:#E7EDF5,stroke:#22D3EE
       style S fill:#0f2230,color:#E7EDF5,stroke:#2DD4BF
-      style O fill:#0f2230,color:#E7EDF5,stroke:#34D399
+      style I fill:#0f2230,color:#E7EDF5,stroke:#34D399
       style D fill:#0f2230,color:#E7EDF5,stroke:#FBBF24
       style B fill:#0f2230,color:#E7EDF5,stroke:#FB7185
+      style GW fill:#0f2230,color:#E7EDF5,stroke:#FBBF24
+      style DG fill:#0f2230,color:#E7EDF5,stroke:#FBBF24
       style G fill:#14251c,color:#E7EDF5,stroke:#34D399
       style L fill:#14251c,color:#E7EDF5,stroke:#34D399
 ```
@@ -266,15 +290,14 @@ guides triage → dispatch, and produces a mission report for handoff.
 
 > A standalone, printable submission version is also available in [README_HACKATHON.md](README_HACKATHON.md).
 
-> **Geo Wind Twin Command Center** — an ontology-grounded, 3D digital-twin command center
+> **Geo Wind Twin Command Center** — an ontology-inspired, 3D digital-twin command center
 > for multi-site wind turbine fleets, built on Fabric Rayfin
 > (React 19 + Vite + Three.js + Vitest).
 
-This app visualizes live turbine telemetry on a 3D geospatial map, exposes per-turbine
-digital twins, forecasts power output, writes operational notes back to the Fabric ontology,
-and answers natural-language questions ("Ask Fabric IQ"). It ships fallback-safe: with no
-Fabric connection configured it runs on a synthetic telemetry generator, and it lights up
-real data the moment the connection aliases are set.
+This app visualizes turbine telemetry on a 3D geospatial map, exposes per-turbine
+digital twins, forecasts power output, stores operational notes in the Rayfin app backend,
+and offers natural-language questions ("Ask Fabric IQ"). With no Fabric connection
+configured it uses synthetic telemetry. Fabric IQ answers require a separate gateway.
 
 The twin view now also persists its second-level component -> device graph in the
 Fabric backend (`TurbineDevice`) and loads it at runtime, while still falling back to
@@ -290,18 +313,21 @@ See [ROADMAP.md](ROADMAP.md) for shipped capabilities and the forward plan, and
 
 ## Fabric connectivity
 
-The app talks to Microsoft Fabric through three seams, all managed by the Rayfin CLI and
-all fallback-safe:
+The app uses Rayfin for Fabric data connections and an optional application
+gateway for Power BI questions:
 
 | Seam | Files | Activation | Fallback when unset |
 |------|-------|------------|---------------------|
 | **Fabric host + client** | `src/lib/fabric-client.ts`, `src/fabric.generated.ts`, `fabric.yaml` | Provisioned by `rayfin` (workspace / item / tenant IDs land in `.env.local`); `getFabricClient()` proxies to the Fabric host via `postMessage` | Client no-ops locally |
-| **Live telemetry** | `src/services/live-telemetry.service.ts` | Set `VITE_LIVE_TELEMETRY_MODEL` to the deployed **WindTurbine** semantic model — DAX (Direct Lake over the Lakehouse) pulls real turbine readings | Synthetic `buildFarm()` generator |
-| **Data Agent** | `src/services/data-agent.service.ts` | Set `VITE_DATA_AGENT_URL` — "Ask Fabric IQ" routes to the deployed Fabric Data Agent (source `fabriciq`) | Ontology-grounded engine (`ontology`), then pure offline engine (`local`) |
+| **Telemetry** | `src/services/live-telemetry.service.ts` | Register a semantic-model alias in `fabric.yaml` and set `VITE_LIVE_TELEMETRY_MODEL` to that alias; freshness depends on the source | Synthetic `buildFarm()` generator |
+| **Fabric IQ (Power BI)** | [Shared gateway client](../shared/fabric-iq.ts) | Set `VITE_FABRIC_IQ_URL` to the authenticated Wind route | Existing Data Agent or operational engine when not configured |
+| **Fabric Data Agent** | `src/services/data-agent.service.ts` | Optional legacy `VITE_DATA_AGENT_URL` | Rayfin app-data engine, then local engine |
 
 The header badge and answer footers label the active source honestly
-(`Fabric Data Agent (live)` / `Ontology-grounded engine` / `Local engine (offline)`), and
-flag telemetry as **simulated** until `VITE_LIVE_TELEMETRY_MODEL` is set.
+(`Fabric IQ · Power BI` / `Fabric Data Agent (live)` / `Rayfin operational fallback` /
+`Local engine (offline)`). The snapshot is labeled **simulated** whenever a usable
+Fabric telemetry snapshot is unavailable. The Rayfin fallback does not query a Fabric
+Ontology; deterministic fallback answers do not claim a confidence percentage.
 
 > `fabric.yaml` and `src/fabric.generated.ts` are intentionally empty stubs until a real
 > semantic-model connection is wired — this is by design, not a missing step. The Rayfin
@@ -360,7 +386,7 @@ Each page dwells for **~10s**, with a **~5s** pause before the in-page action fi
 | 4 | **Ontology graph** | The incident node with its component & device branches | Clicks through the related graph nodes |
 | 5 | **Dispatch** | The best-matched technician and dispatch popup | Raises and assigns the work order |
 | 6 | **Field support** | Field-support status and the closed maintenance loop | Calls field support and closes the loop |
-| 7 | **Ask Fabric IQ** | The plain-language answer and fleet-health snapshot | Submits the question to Fabric IQ |
+| 7 | **Ask Fabric IQ** | The answer, its source, and the fleet-health snapshot | Uses the configured gateway or a labeled fallback |
 | 8 | **Analytics & report** | Output trends, deltas and the wind-power curve | Opens the mission report |
 
 Throughout, a **narration banner** shows the step title, an end-to-end caption on step 1,
@@ -380,52 +406,105 @@ Solar and Refinery apps with their own nouns and evidence:
 
 ## Enabling real Fabric data
 
-Add the connection aliases to `.env.local` (they are read via `import.meta.env`):
+Register a semantic-model connection in `fabric.yaml` with `npx fabric-app-data add`,
+regenerate `src/fabric.generated.ts`, and set the variables at build time (for
+example in `.env`, which is gitignored):
 
 ```dotenv
 # Real turbine telemetry from the deployed WindTurbine semantic model
-VITE_LIVE_TELEMETRY_MODEL=<semantic-model-name-or-dataset-id>
+VITE_LIVE_TELEMETRY_MODEL=<semantic-model-alias>
 
-# Real natural-language answers from the deployed Fabric Data Agent
-VITE_DATA_AGENT_URL=<data-agent-endpoint>
+# Preferred: authenticated Power BI Fabric IQ application gateway
+VITE_FABRIC_IQ_URL=/api/fabric-iq/wind
 
-# Optional auth for runtime endpoint (default: bearer)
-VITE_DATA_AGENT_KEY=<token-or-key>
-VITE_DATA_AGENT_AUTH_SCHEME=bearer
-# or
-# VITE_DATA_AGENT_AUTH_SCHEME=api-key
-# VITE_DATA_AGENT_API_KEY_HEADER=x-api-key
-
-# Optional transport preference (auto | mcp | legacy)
-# VITE_DATA_AGENT_MODE=mcp
-
-# Optional MCP tool name override (default: ask_data_agent)
-# VITE_DATA_AGENT_MCP_TOOL=ask_data_agent
-
-# Optional healthcheck prompt used by the Ask panel "Test Data Agent" button
-# VITE_DATA_AGENT_HEALTHCHECK_PROMPT=Return connectivity-ok.
+# Optional: authenticated Microsoft 365 Work IQ application gateway
+VITE_WORK_IQ_URL=/api/work-iq/wind
 ```
 
-For MCP runtime auth, generate a Fabric access token and place it in `VITE_DATA_AGENT_KEY`:
+The app sends `POST {"question":"..."}` with the user's session credentials. The
+gateway should respond with `{"answer":"...","evidence":["Wind fleet report · date range"]}`.
+Prefer a same-origin route; the gateway is configured separately and is not deployed
+by the app. Do not point this setting at a raw MCP URL or place secrets in `VITE_`
+variables. The server must authenticate callers and bind the route to an approved
+Wind Power BI report or model, preserving caller permissions. For report questions,
+the Fabric IQ workflow uses the report filters and linked model, prioritizes verified
+answers, and cites the source and time scope. A Fabric Data Agent and an Ontology
+Agent are separate surfaces, not substitutes for the Power BI query tools.
 
-```powershell
-az account get-access-token --resource https://api.fabric.microsoft.com --query accessToken -o tsv
-```
+For a standalone synthetic preview, set `VITE_LOCAL_DEMO_MODE=true` and run the Vite
+development server. This explicitly skips the embedded-auth gate, disables live
+telemetry and remote Ask requests, and displays a local-demo notice. The flag is
+honored only by the development server; production builds continue to require Fabric
+authentication.
 
-Token note: this bearer token expires (typically around 1 hour), so renew it when Ask/Test starts returning `401`.
+The gateway must run an AI agent that orchestrates the Fabric IQ MCP tools;
+Fabric IQ MCP does not provide a natural-language answer endpoint. It requires
+delegated user OAuth, not application-only credentials. See the
+[Fabric IQ MCP documentation](https://learn.microsoft.com/en-us/fabric/iq/connectors/fabric-iq-mcp)
+for the endpoint, permissions and MCP protocol.
 
-> [!NOTE]
-> With neither variable set, the app is **fully functional on synthetic data** — no Fabric round-trips.
+### Preparing delegated access
 
-### Quick "prepare everything" checklist
+- Register a single-tenant Entra application and its enterprise application.
+  Declare delegated Power BI Service permissions `Item.Read.All` and
+  `Item.Execute.All` for Fabric IQ. If the integration calls the Power BI
+  Reports API, also declare `Report.Read.All`. Declaring a permission does not
+  grant consent; consent depends on the tenant's policy.
+- The current Power BI view uses secure iframe embedding, not an access token
+  from the Fabric session. For token-based embedding, implement and validate a
+  separate delegated sign-in and the Power BI client. A redirect URI must serve
+  the callback in the actual embedded browser flow; registering it alone is
+  insufficient. Keep the existing hosting protection and verify popup and
+  cookie-partition behavior before enabling the flow. Verify that the Power BI
+  identity matches the Fabric viewer. If using the MSAL redirect bridge, its
+  authenticated response must not include a `Cross-Origin-Opener-Policy` header,
+  and its URI must exactly match the registered redirect URI. See the
+  [MSAL redirect bridge guidance](https://learn.microsoft.com/en-us/entra/msal/javascript/browser/redirect-bridge).
+  The current Fabric host protects every static path: unauthenticated requests
+  to the app and callback return HTTP 401. MSAL's cross-origin popup relay also
+  requires a same-origin top-level page. Do not switch `assetAccess` to `public`
+  to work around this; that would expose the whole app. The SSO embed remains
+  disabled until Fabric provides a compatible protected callback/relay flow.
+- Deploy an authenticated gateway separately before setting either IQ URL.
+  Bind the Fabric IQ route to the approved report or semantic model and use
+  the signed-in user's delegated token. The gateway must run the MCP client and
+  an agent that selects tools, composes queries and answers, and honors the
+  caller's access. Do not send an Azure CLI token from the developer's account
+  as a substitute for the viewer's delegated identity.
+- For Work IQ, confirm the applicable billing and licensing prerequisites and
+  have an administrator review the requested permission and tenant policy.
+  `WorkIQAgent.Ask` requires admin consent and includes read and write access;
+  exposing only approved read-only operations needs additional enforcement.
 
-1. Set `VITE_DATA_AGENT_URL` in `.env.local`.
-2. If your endpoint requires auth, set `VITE_DATA_AGENT_KEY` and one of:
-   `VITE_DATA_AGENT_AUTH_SCHEME=bearer` or `VITE_DATA_AGENT_AUTH_SCHEME=api-key`
-   (with `VITE_DATA_AGENT_API_KEY_HEADER` when using API key mode).
-3. Optionally set `VITE_DATA_AGENT_MODE` to `mcp` or `legacy` if auto-detection is not ideal.
-4. Start the app (`npm run dev`), open **Ask Fabric IQ**, and click **Test Data Agent**.
-5. Confirm a green health message and inspect Mode/Auth/Transport details shown in the panel.
+Choose **Fabric IQ** or **Work IQ** under **Answer source** to send a question
+explicitly to that gateway; these choices report errors rather than falling back.
+The Work IQ gateway is also configured and deployed separately. It accepts the same
+question/answer contract and must authenticate the caller, use delegated user OAuth,
+enforce tenant policy and allow only the approved read-only Work IQ capabilities.
+Do not expose Work IQ write tools through this route. The delegated
+`WorkIQAgent.Ask` permission requires admin consent and includes read and write
+access to Microsoft 365 resources accessible to Work IQ within the user's scope;
+verify the effective tenant and agent policies before claiming read-only operation.
+Work IQ questions may access the signed-in user's Microsoft 365 data; the app
+sends only the question, not fleet telemetry or chat history. No remote request is
+made in local demo mode.
+[Work IQ MCP documentation](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview)
+describes the endpoint and permissions. Licensing and admin consent depend on the
+chosen integration; the documented Foundry integration requires a Microsoft 365
+Copilot license and admin consent for `WorkIQAgent.Ask`.
+
+Open **Ask Fabric IQ** and try the capacity-factor, maintenance, or wind-speed
+questions. Analytical questions use the gateway when configured; quick operational
+questions still use the dashboard snapshot. If the gateway fails, the answer
+identifies the operational fallback instead of claiming a Power BI result.
+The chat keeps up to eight question-and-answer pairs in memory until the app
+is reloaded. Each request sends only the current question, not the previous messages;
+follow-up questions must therefore include their own context. **New chat** clears
+the displayed conversation and local answer cache. Press Enter to send, or
+Shift+Enter for a new line.
+
+Without `VITE_FABRIC_IQ_URL`, the existing Data Agent route is still available
+via `VITE_DATA_AGENT_URL`. Keep credentials on the server. With neither answer endpoint configured, the Rayfin/local operational demo remains available.
 
 
 ## Related

@@ -211,8 +211,7 @@ flowchart TD
 2. Start local app: `npm run dev`
 3. Optional Fabric wiring:
     - Set `VITE_LIVE_TELEMETRY_MODEL`
-    - Set `VITE_DATA_AGENT_URL`
-    - Set `VITE_DATA_AGENT_KEY` if required
+    - Set `VITE_FABRIC_IQ_URL` to the authenticated Power BI gateway (see [configuration](README.md#enabling-real-fabric-data))
 4. Open Mission Panel and run guided demo flow
 5. Export Mission Report JSON as judging artifact
 

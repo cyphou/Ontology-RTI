@@ -1,11 +1,12 @@
 table dimtechnician
 	lineageTag: 50000004-0001-0001-0001-000000000001
 
-	measure 'Technician Count' = COUNTROWS(dimtechnician)
+	measure 'Technician Count' = CALCULATE(COUNTROWS(dimtechnician), KEEPFILTERS(TREATAS(VALUES(dimwindfarm[WindFarmId]), dimtechnician[WindFarmId])))
+		formatString: #,##0
 		displayFolder: Measures
 		lineageTag: 50000004-0001-0001-0001-100000000001
 
-	measure 'Avg Years Experience' = AVERAGE(dimtechnician[YearsExperience])
+	measure 'Avg Years Experience' = CALCULATE(AVERAGE(dimtechnician[YearsExperience]), KEEPFILTERS(TREATAS(VALUES(dimwindfarm[WindFarmId]), dimtechnician[WindFarmId])))
 		formatString: #,0.0
 		displayFolder: Measures
 		lineageTag: 50000004-0001-0001-0001-100000000002

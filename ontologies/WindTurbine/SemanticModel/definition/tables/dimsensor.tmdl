@@ -1,7 +1,8 @@
 table dimsensor
 	lineageTag: 50000003-0001-0001-0001-000000000001
 
-	measure 'Sensor Count' = COUNTROWS(dimsensor)
+	measure 'Sensor Count' = CALCULATE(COUNTROWS(dimsensor), KEEPFILTERS(TREATAS(VALUES(dimturbine[TurbineId]), dimsensor[TurbineId])))
+		formatString: #,##0
 		displayFolder: Measures
 		lineageTag: 50000003-0001-0001-0001-100000000001
 

@@ -7,6 +7,10 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { lazyRetry } from "@/lib/lazy-retry";
+import { isLocalDemoMode } from "@/lib/local-demo-mode";
+import { WindFleetReport, WindVision } from "@/components/wind-fleet-dashboard";
+import { PowerBIReport } from "@/components/powerbi-report";
+import "@/components/wind-ask-copilot.css";
 import * as THREE from "three";
 import {
     answerQuestion,
@@ -29,6 +33,7 @@ import {
     updateTurbineDevice,
 } from "@/services/ontology-data.service";
 import { isDataAgentConfigured, queryDataAgent, testDataAgentConnection, type DataAgentConnectionResult } from "@/services/data-agent.service";
+import { queryFabricIq } from "../../shared/fabric-iq";
 import {
     fetchLiveTelemetry,
     fetchAnomalyScores,
@@ -167,7 +172,7 @@ type TwinDeviceDraft = {
 };
 
 type AskResult = {
-    source: "fabriciq" | "ontology" | "local";
+    source: "powerbi-iq" | "work-iq" | "fabriciq" | "ontology" | "local";
     summary: string;
     generatedAt: string;
     queryText?: string;
@@ -177,6 +182,8 @@ type AskResult = {
     fallbackReason?: string;
     cacheHit?: boolean;
 };
+
+type AskSource = "auto" | "fabric-iq" | "work-iq";
 
 type AskHistoryEntry = {
     at: string;
@@ -197,7 +204,14 @@ export const STATUS_COLORS: Record<TurbineStatus, string> = {
     alarm: "#ef476f",
 };
 
+const STATUS_TEXT_COLORS: Record<TurbineStatus, string> = {
+    healthy: "var(--wind-healthy)",
+    warning: "var(--wind-warning)",
+    alarm: "var(--wind-alarm)",
+};
+
 export const SITE_COLORS = ["#b8c1cc", "#9ea9b6", "#8b97a5", "#788493", "#666f7d", "#555d6a"];
+const SITE_CHART_COLORS = ["#075985", "#1778a8", "#287d98", "#365e82", "#426a73", "#536e8b"];
 
 const SITES: WindSite[] = [
     { id: "SITE-TX", name: "Panhandle Ridge", country: "US", lat: 35.2, lon: -101.9, turbineCount: 6, capacityMw: 4.8 },
@@ -1073,10 +1087,42 @@ function useLiveTelemetry(): { turbines: TurbineTelemetry[]; sites: WindSite[] }
     return snapshot;
 }
 
-async function askFabricIQ(question: string, context: Record<string, unknown>): Promise<AskResult> {
+const fabricIqUrl = () => import.meta.env.VITE_FABRIC_IQ_URL?.trim();
+const workIqUrl = () => import.meta.env.VITE_WORK_IQ_URL?.trim();
+
+export async function askFabricIQ(question: string, context: Record<string, unknown>, options: { localOnly?: boolean; source?: AskSource } = {}): Promise<AskResult> {
     const telemetry = (context.telemetry as TurbineTelemetry[] | undefined) ?? [];
     const intent = classifyAskIntent(question);
-    let dataAgentFailed = false;
+    let remoteFailure: "fabric-iq-unavailable" | "data-agent-failed" | undefined;
+
+    if (options.source && options.source !== "auto") {
+        const label = options.source === "work-iq" ? "Work IQ" : "Fabric IQ";
+        if (options.localOnly) {
+            throw new Error(`${label} is unavailable in local demo mode.`);
+        }
+        const url = options.source === "work-iq" ? workIqUrl() : fabricIqUrl();
+        if (!url) {
+            throw new Error(`${label} gateway is not configured.`);
+        }
+        const result = await queryFabricIq(url, question, label);
+        return {
+            source: options.source === "work-iq" ? "work-iq" : "powerbi-iq",
+            summary: result.answer,
+            evidence: result.evidence,
+            generatedAt: new Date().toISOString(),
+        };
+    }
+
+    if (options.localOnly) {
+        return {
+            source: "local",
+            summary: answerQuestion(question, telemetry),
+            generatedAt: new Date().toISOString(),
+            queryText: "Deterministic local demo engine",
+            fallbackReason: "local-demo",
+            evidence: [`synthetic telemetry rows: ${telemetry.length}`, "no Fabric or Data Agent request sent"],
+        };
+    }
 
     // Fast operational intents are answered deterministically to minimize latency,
     // avoid unnecessary remote calls, and keep triage behavior stable.
@@ -1086,16 +1132,30 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
             summary: answerQuestion(question, telemetry),
             generatedAt: new Date().toISOString(),
             queryText: "Deterministic local rule engine",
-            confidence: 0.98,
             fallbackReason: "ops-fastpath",
             evidence: [`telemetry rows: ${telemetry.length}`, "routing: ops-fastpath"],
         };
     }
 
-    // Route analytics-heavy prompts to the live Data Agent whenever configured.
-    if (isDataAgentConfigured()) {
+    const url = fabricIqUrl();
+    if (url) {
         try {
-            const agent = await queryDataAgent(question, context);
+            const result = await queryFabricIq(url, question);
+            return {
+                source: "powerbi-iq",
+                summary: result.answer,
+                evidence: result.evidence,
+                generatedAt: new Date().toISOString(),
+            };
+        } catch {
+            remoteFailure = "fabric-iq-unavailable";
+        }
+    } else if (isDataAgentConfigured()) {
+        try {
+            const agentContext = telemetry.length > 24
+                ? { ...context, telemetry: telemetry.slice(0, 24) }
+                : context;
+            const agent = await queryDataAgent(question, agentContext);
             return {
                 source: "fabriciq",
                 summary: agent.summary,
@@ -1106,7 +1166,7 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
                 transport: agent.transport,
             };
         } catch {
-            dataAgentFailed = true;
+            remoteFailure = "data-agent-failed";
         }
     }
 
@@ -1117,21 +1177,17 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
             summary,
             generatedAt: new Date().toISOString(),
             queryText,
-            confidence: 0.85,
-            fallbackReason: dataAgentFailed ? "data-agent-failed" : undefined,
-            evidence: dataAgentFailed ? ["routing: ontology-grounded", "fallback: data-agent failed"] : ["routing: ontology-grounded"],
+            fallbackReason: remoteFailure,
+            evidence: ["routing: Rayfin app data"],
         };
     } catch {
         return {
             source: "local",
-            summary: `${answerQuestion(question, telemetry)} (offline — ontology backend unreachable)`,
+            summary: `${answerQuestion(question, telemetry)} (offline — Rayfin app backend unreachable)`,
             generatedAt: new Date().toISOString(),
             queryText: "Deterministic local fallback",
-            confidence: 0.72,
-            fallbackReason: dataAgentFailed ? "data-agent-and-ontology-failed" : "ontology-backend-unreachable",
-            evidence: dataAgentFailed
-                ? ["data-agent failed", "ontology backend unreachable", "routing: local fallback"]
-                : ["ontology backend unreachable", "routing: local fallback"],
+            fallbackReason: remoteFailure ?? "rayfin-backend-unreachable",
+            evidence: ["Rayfin app backend unreachable", "routing: local fallback"],
         };
     }
 }
@@ -1139,10 +1195,14 @@ async function askFabricIQ(question: string, context: Record<string, unknown>): 
 // Human-readable provenance for an answer's backing engine.
 export function sourceLabel(source: AskResult["source"]): string {
     switch (source) {
+        case "powerbi-iq":
+            return "Fabric IQ · Power BI";
+        case "work-iq":
+            return "Work IQ · Microsoft 365";
         case "fabriciq":
             return "Fabric Data Agent (live)";
         case "ontology":
-            return "Ontology-grounded engine";
+            return "Rayfin operational fallback";
         default:
             return "Local engine (offline)";
     }
@@ -1155,7 +1215,7 @@ type StatusFilter = TurbineStatus | "all";
 
 function Sparkline({ values, color = "#6ee7ff", forecast }: { values: number[]; color?: string; forecast?: { value: number; lo: number; hi: number } }) {
     if (values.length < 2) {
-        return <div className="flex h-8 items-center text-xs text-slate-500">Collecting trend…</div>;
+        return <div className="flex h-8 items-center text-xs text-muted-foreground">Collecting trend…</div>;
     }
     const domain = forecast ? [...values, forecast.value, forecast.lo, forecast.hi] : values;
     const min = Math.min(...domain);
@@ -1591,9 +1651,12 @@ export function newlyAlarmed(prev: Record<string, TurbineStatus>, turbines: { id
     return turbines.filter((t) => t.status === "alarm" && prev[t.id] !== "alarm").map((t) => t.id);
 }
 
-type ViewKey = "map" | "twin" | "sites" | "alerts" | "graph" | "analytics" | "operations" | "ask";
+type ViewKey = "vision" | "report" | "powerbi" | "map" | "twin" | "sites" | "alerts" | "graph" | "analytics" | "operations" | "ask";
 
 const NAV: { key: ViewKey; label: string; icon: string }[] = [
+    { key: "vision", label: "Vision Vent", icon: "💨" },
+    { key: "report", label: "Fleet Report", icon: "▤" },
+    { key: "powerbi", label: "Power BI", icon: "📈" },
     { key: "map", label: "Map", icon: "🗺" },
     { key: "sites", label: "Sites", icon: "🏢" },
     { key: "analytics", label: "Analytics", icon: "📊" },
@@ -1605,12 +1668,15 @@ const NAV: { key: ViewKey; label: string; icon: string }[] = [
 ];
 
 const NAV_GROUPS: { title: string; keys: ViewKey[] }[] = [
-    { title: "Monitor", keys: ["map", "sites", "analytics"] },
+    { title: "Monitor", keys: ["vision", "report", "powerbi", "map", "sites", "analytics"] },
     { title: "Diagnose", keys: ["twin", "graph", "ask"] },
     { title: "Act", keys: ["alerts", "operations"] },
 ];
 
 const VIEW_META: Record<ViewKey, { title: string; subtitle: string }> = {
+    vision: { title: "Vision Vent", subtitle: "Wind, power output, and turbine health across the fleet." },
+    report: { title: "Fleet Report", subtitle: "Filter farm performance and inspect individual turbines." },
+    powerbi: { title: "Power BI Report", subtitle: "Open the governed WindTurbine Demo report in the Fabric app." },
     map: { title: "Global Fleet Map", subtitle: "Live situational awareness across all wind corridors." },
     twin: { title: "Turbine Digital Twin", subtitle: "Interactive component-level diagnostics and tuning." },
     sites: { title: "Site Intelligence", subtitle: "Compare performance, quality, and anomalies by site." },
@@ -1619,17 +1685,6 @@ const VIEW_META: Record<ViewKey, { title: string; subtitle: string }> = {
     analytics: { title: "Performance Analytics", subtitle: "Track trends, deltas, and output behavior over time." },
     operations: { title: "Operations Deck", subtitle: "Coordinate work orders, notes, and control actions." },
     ask: { title: "Ask Fabric IQ", subtitle: "Natural language insights over telemetry and ontology data." },
-};
-
-const VIEW_AURA: Record<ViewKey, string> = {
-    map: "radial-gradient(circle at 20% 50%, rgba(217, 164, 65, 0.28), rgba(217, 164, 65, 0))",
-    twin: "radial-gradient(circle at 35% 50%, rgba(194, 138, 72, 0.28), rgba(194, 138, 72, 0))",
-    sites: "radial-gradient(circle at 40% 50%, rgba(123, 196, 127, 0.24), rgba(123, 196, 127, 0))",
-    alerts: "radial-gradient(circle at 30% 50%, rgba(216, 92, 87, 0.26), rgba(216, 92, 87, 0))",
-    graph: "radial-gradient(circle at 45% 50%, rgba(181, 154, 110, 0.24), rgba(181, 154, 110, 0))",
-    analytics: "radial-gradient(circle at 35% 50%, rgba(169, 133, 74, 0.24), rgba(169, 133, 74, 0))",
-    operations: "radial-gradient(circle at 25% 50%, rgba(123, 196, 127, 0.24), rgba(123, 196, 127, 0))",
-    ask: "radial-gradient(circle at 50% 50%, rgba(183, 139, 61, 0.26), rgba(183, 139, 61, 0))",
 };
 
 // Parse the URL hash (#/view/turbineId) into a shareable route.
@@ -1652,6 +1707,12 @@ const SUGGESTED = [
     "How many turbines total?",
 ];
 
+const FABRIC_IQ_QUESTIONS = [
+    "Compare average capacity factor by wind farm for the latest complete month with data.",
+    "Show maintenance event counts and costs by wind farm for the latest year with data.",
+    "How did average wind speed change month over month?",
+];
+
 function NavRail({ view, onChange, badges }: { view: ViewKey; onChange: (v: ViewKey) => void; badges?: Partial<Record<ViewKey, number>> }) {
     const navByKey = new Map<ViewKey, { key: ViewKey; label: string; icon: string }>(NAV.map((n) => [n.key, n]));
     const navButton = (n: { key: ViewKey; label: string; icon: string }) => {
@@ -1663,7 +1724,7 @@ function NavRail({ view, onChange, badges }: { view: ViewKey; onChange: (v: View
                 onClick={() => onChange(n.key)}
                 aria-current={view === n.key ? "page" : undefined}
                 aria-label={badge > 0 ? `${n.label}, ${badge} active` : n.label}
-                className={`mx-2 flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-all duration-200 ${view === n.key ? "nav-active-item bg-gradient-to-r from-[#8f6a30]/95 via-[#b0833f]/92 to-[#8f6a30]/95 text-[#f8f2e5] shadow-[0_10px_26px_rgba(176,131,63,0.35)]" : "text-slate-300 hover:-translate-y-[1px] hover:bg-[#252b34]/70 hover:text-[#efd7ab]"}`}
+                className={`mx-2 flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-all duration-200 ${view === n.key ? "nav-active-item text-white shadow-[0_8px_20px_rgba(7,89,133,0.18)]" : "text-muted-foreground hover:-translate-y-[1px] hover:bg-accent hover:text-primary"}`}
             >
                 <span aria-hidden="true" className="text-lg leading-none">{n.icon}</span>
                 <span className="inline md:inline">{n.label}</span>
@@ -1676,14 +1737,14 @@ function NavRail({ view, onChange, badges }: { view: ViewKey; onChange: (v: View
     };
 
     return (
-        <nav aria-label="Primary views" className="nav-wow flex w-full flex-row gap-1 overflow-x-auto border-b border-[#2a313b]/70 bg-[#14181dcc] px-2 py-2 md:w-52 md:flex-col md:overflow-visible md:border-b-0 md:border-r md:px-0 md:py-3">
+        <nav aria-label="Primary views" className="nav-wow flex w-full flex-row gap-1 overflow-x-auto border-b border-border bg-card px-2 py-2 md:w-52 md:flex-col md:overflow-visible md:border-b-0 md:border-r md:px-0 md:py-3">
             <div className="flex w-max flex-row gap-1 md:hidden">
                 {NAV.map((n) => navButton(n))}
             </div>
             <div className="hidden md:flex md:flex-col md:gap-2">
                 {NAV_GROUPS.map((group) => (
                     <div key={group.title} className="space-y-1">
-                        <p className="px-4 text-[10px] uppercase tracking-[0.16em] text-slate-500">{group.title}</p>
+                        <p className="px-4 text-[10px] uppercase tracking-[0.16em] text-muted-foreground">{group.title}</p>
                         <div className="space-y-0.5">
                             {group.keys.map((key) => {
                                 const nav = navByKey.get(key);
@@ -1699,28 +1760,28 @@ function NavRail({ view, onChange, badges }: { view: ViewKey; onChange: (v: View
 
 function KpiPill({ label, value, color }: { label: string; value: string; color?: string }) {
     return (
-        <div className="metric-wow tile-uniform kpi-tile rounded-lg border border-[#2a313b]/80 bg-[#1a1f26d6] px-3 py-2">
-            <p className="tile-label text-[10px] uppercase tracking-wide text-slate-400">{label}</p>
+        <div className="metric-wow tile-uniform kpi-tile rounded-lg border border-border bg-card px-3 py-2">
+            <p className="tile-label text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>
             <p className="tile-value text-lg font-semibold leading-tight" style={color ? { color } : undefined}>{value}</p>
         </div>
     );
 }
 
-function MetricCard({ label, value, sub, accent = "text-[#efd7ab]" }: { label: string; value: string; sub?: string; accent?: string }) {
+function MetricCard({ label, value, sub, accent = "text-primary" }: { label: string; value: string; sub?: string; accent?: string }) {
     return (
-        <div className="panel-wow tile-uniform metric-card-tile rounded-lg border border-[#2a313b]/80 bg-[#1a1f26d9] p-3 shadow-[0_10px_30px_rgba(12,14,18,0.56)]">
-            <p className="tile-label text-xs uppercase tracking-wide text-slate-400">{label}</p>
+        <div className="panel-wow tile-uniform metric-card-tile rounded-lg border border-border bg-card p-3 shadow-[0_8px_24px_rgba(18,50,75,0.08)]">
+            <p className="tile-label text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
             <p className={`tile-value mt-1 text-2xl font-semibold ${accent}`}>{value}</p>
-            {sub && <p className="tile-sub text-xs text-slate-400">{sub}</p>}
+            {sub && <p className="tile-sub text-xs text-muted-foreground">{sub}</p>}
         </div>
     );
 }
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
     return (
-        <div className="panel-wow tile-uniform panel-tile rounded-lg border border-[#2a313b]/80 bg-[#1a1f26d9] p-3 shadow-[0_10px_30px_rgba(12,14,18,0.56)]">
+        <div className="panel-wow tile-uniform panel-tile rounded-lg border border-border bg-card p-3 shadow-[0_8px_24px_rgba(18,50,75,0.08)]">
             <div className="mb-2 flex items-center justify-between">
-                <p className="text-xs uppercase tracking-wide text-slate-400">{title}</p>
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">{title}</p>
                 {action}
             </div>
             {children}
@@ -1730,7 +1791,7 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 
 function BarList({ items }: { items: { label: string; value: number; display: string; color: string }[] }) {
     if (items.length === 0) {
-        return <p className="text-xs text-slate-500">No data for the current filter.</p>;
+        return <p className="text-xs text-muted-foreground">No data for the current filter.</p>;
     }
     const max = Math.max(1, ...items.map((i) => i.value));
     return (
@@ -1738,10 +1799,10 @@ function BarList({ items }: { items: { label: string; value: number; display: st
             {items.map((i) => (
                 <li key={i.label}>
                     <div className="flex justify-between text-xs">
-                        <span className="text-slate-300">{i.label}</span>
-                        <span className="text-slate-100">{i.display}</span>
+                        <span className="text-muted-foreground">{i.label}</span>
+                        <span className="text-foreground">{i.display}</span>
                     </div>
-                    <div className="mt-1 h-2 rounded bg-slate-800">
+                    <div className="mt-1 h-2 rounded bg-accent">
                         <div className="h-2 rounded" style={{ width: `${(i.value / max) * 100}%`, background: i.color }} />
                     </div>
                 </li>
@@ -1776,7 +1837,7 @@ export function donutSegments(items: { label: string; value: number; color: stri
 function DonutChart({ items, unit }: { items: { label: string; value: number; display: string; color: string }[]; unit: string }) {
     const segs = donutSegments(items);
     if (segs.length === 0) {
-        return <p className="text-xs text-slate-500">No data for the current filter.</p>;
+        return <p className="text-xs text-muted-foreground">No data for the current filter.</p>;
     }
     const total = items.reduce((sum, i) => sum + Math.max(0, i.value), 0);
     const size = 132;
@@ -1786,7 +1847,7 @@ function DonutChart({ items, unit }: { items: { label: string; value: number; di
     return (
         <div className="flex items-center gap-4">
             <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0">
-                <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#0f1e36" strokeWidth={stroke} />
+                <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--wind-border)" strokeWidth={stroke} />
                 <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
                     {segs.map((s) => (
                         <circle
@@ -1804,21 +1865,21 @@ function DonutChart({ items, unit }: { items: { label: string; value: number; di
                         </circle>
                     ))}
                 </g>
-                <text x="50%" y="47%" textAnchor="middle" className="fill-slate-100" style={{ fontSize: 17, fontWeight: 600 }}>
+                <text x="50%" y="47%" textAnchor="middle" className="fill-foreground" style={{ fontSize: 17, fontWeight: 600 }}>
                     {total.toFixed(1)}
                 </text>
-                <text x="50%" y="60%" textAnchor="middle" className="fill-slate-400" style={{ fontSize: 9 }}>
+                <text x="50%" y="60%" textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 9 }}>
                     {unit}
                 </text>
             </svg>
             <ul className="flex-1 space-y-1 text-xs">
                 {segs.map((s) => (
                     <li key={s.label} className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 truncate text-slate-300">
+                        <span className="flex items-center gap-1.5 truncate text-muted-foreground">
                             <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: s.color }} />
                             <span className="truncate">{s.label}</span>
                         </span>
-                        <span className="shrink-0 text-slate-100">{(s.fraction * 100).toFixed(0)}%</span>
+                        <span className="shrink-0 text-foreground">{(s.fraction * 100).toFixed(0)}%</span>
                     </li>
                 ))}
             </ul>
@@ -1851,7 +1912,7 @@ function ScatterPlot({
     const sy = (y: number) => padT + ih - (Math.min(y, yMax) / yMax) * ih;
     const ticks = 4;
     if (points.length === 0) {
-        return <p className="text-xs text-slate-500">No data for the current filter.</p>;
+        return <p className="text-xs text-muted-foreground">No data for the current filter.</p>;
     }
     return (
         <svg viewBox={`0 0 ${W} ${H}`} className="w-full">
@@ -1860,8 +1921,8 @@ function ScatterPlot({
                 const y = sy(v);
                 return (
                     <g key={`y${i}`}>
-                        <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#16233d" strokeWidth={1} />
-                        <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-slate-500" style={{ fontSize: 8 }}>
+                        <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--wind-border)" strokeWidth={1} />
+                        <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-muted-foreground" style={{ fontSize: 8 }}>
                             {Math.round(v)}
                         </text>
                     </g>
@@ -1871,20 +1932,20 @@ function ScatterPlot({
                 const v = (xMax / ticks) * i;
                 const x = sx(v);
                 return (
-                    <text key={`x${i}`} x={x} y={H - padB + 13} textAnchor="middle" className="fill-slate-500" style={{ fontSize: 8 }}>
+                    <text key={`x${i}`} x={x} y={H - padB + 13} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 8 }}>
                         {Math.round(v)}
                     </text>
                 );
             })}
             {points.map((p, i) => (
-                <circle key={i} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={p.color} fillOpacity={0.82} stroke="#0b1220" strokeWidth={0.5}>
+                <circle key={i} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={p.color} fillOpacity={0.9} stroke="#fff" strokeWidth={0.5}>
                     <title>{p.label}</title>
                 </circle>
             ))}
-            <text x={padL + iw / 2} y={H - 4} textAnchor="middle" className="fill-slate-400" style={{ fontSize: 9 }}>
+            <text x={padL + iw / 2} y={H - 4} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 9 }}>
                 {xLabel}
             </text>
-            <text x={12} y={padT + ih / 2} textAnchor="middle" transform={`rotate(-90 12 ${padT + ih / 2})`} className="fill-slate-400" style={{ fontSize: 9 }}>
+            <text x={12} y={padT + ih / 2} textAnchor="middle" transform={`rotate(-90 12 ${padT + ih / 2})`} className="fill-muted-foreground" style={{ fontSize: 9 }}>
                 {yLabel}
             </text>
         </svg>
@@ -1911,10 +1972,10 @@ function Meter({ label, value, unit, max, warn, alarm, property }: { label: stri
     return (
         <div title={bandHint}>
             <div className="flex justify-between text-xs">
-                <span className="text-slate-300">{label}</span>
-                <span className="text-slate-100">{value} {unit}</span>
+                <span className="text-muted-foreground">{label}</span>
+                <span className="text-foreground">{value} {unit}</span>
             </div>
-            <div className="mt-1 h-2 rounded bg-slate-800">
+            <div className="mt-1 h-2 rounded bg-accent">
                 <div className="h-2 rounded" style={{ width: `${pct}%`, background: color }} />
             </div>
         </div>
@@ -1993,9 +2054,9 @@ function RelationshipGraph({ turbines, sites, selectedId, statusFilter, onSelect
                     const lit = p.id === hoveredSiteId;
                     return (
                         <g key={`fe-${p.id}`}>
-                            <line x1={cx} y1={cy} x2={p.x} y2={p.y} stroke={lit ? "#3d6ea5" : "#1f3b5c"} strokeWidth={2} opacity={hoveredSiteId ? (lit ? 1 : 0.18) : 1} />
+                            <line x1={cx} y1={cy} x2={p.x} y2={p.y} stroke={lit ? "#075985" : "#9bc5db"} strokeWidth={2} opacity={hoveredSiteId ? (lit ? 1 : 0.18) : 1} />
                             {lit && (
-                                <text x={(cx + p.x) / 2} y={(cy + p.y) / 2 - 4} textAnchor="middle" fontSize={10} fill="#7fb2e6" className="italic">operates</text>
+                                <text x={(cx + p.x) / 2} y={(cy + p.y) / 2 - 4} textAnchor="middle" fontSize={10} fill="var(--wind-blue)" className="italic">operates</text>
                             )}
                         </g>
                     );
@@ -2016,12 +2077,12 @@ function RelationshipGraph({ turbines, sites, selectedId, statusFilter, onSelect
                             className={on ? "cursor-pointer" : "cursor-default"}
                             opacity={opacity}
                         >
-                            <line x1={sp.x} y1={sp.y} x2={tx} y2={ty} stroke={hovered === t.id ? STATUS_COLORS[t.status] : "#24405f"} strokeWidth={hovered === t.id ? 2 : 1.2} />
+                            <line x1={sp.x} y1={sp.y} x2={tx} y2={ty} stroke={hovered === t.id ? STATUS_TEXT_COLORS[t.status] : "#9bc5db"} strokeWidth={hovered === t.id ? 2 : 1.2} />
                             {hovered === t.id && (
-                                <text x={(sp.x + tx) / 2} y={(sp.y + ty) / 2 - 3} textAnchor="middle" fontSize={9} fill="#9fb6cf" className="italic">hosts</text>
+                                <text x={(sp.x + tx) / 2} y={(sp.y + ty) / 2 - 3} textAnchor="middle" fontSize={9} fill="var(--wind-muted)" className="italic">hosts</text>
                             )}
-                            <circle cx={tx} cy={ty} r={sel || hovered === t.id ? 9 : 6} fill={STATUS_COLORS[t.status]} stroke={sel ? "#ffffff" : "#0a1830"} strokeWidth={sel ? 2 : 1} />
-                            {sel && <text x={tx} y={ty - 14} textAnchor="middle" fontSize={10} fill="#e2e8f0">{t.id.slice(-5)}</text>}
+                            <circle cx={tx} cy={ty} r={sel || hovered === t.id ? 9 : 6} fill={STATUS_TEXT_COLORS[t.status]} stroke={sel ? "#075985" : "#fff"} strokeWidth={sel ? 2 : 1} />
+                            {sel && <text x={tx} y={ty - 14} textAnchor="middle" fontSize={10} fill="var(--wind-ink)">{t.id.slice(-5)}</text>}
                         </g>
                     );
                 })}
@@ -2039,27 +2100,27 @@ function RelationshipGraph({ turbines, sites, selectedId, statusFilter, onSelect
                                 const cyp = sy + Math.sin(ca) * 80;
                                 const devices = TWIN_COMPONENT_DEVICES[comp.key as TwinPartKey] ?? [];
                                 const worst = devices.reduce<TurbineStatus>((acc, d) => (severity(d.status(t)) > severity(acc) ? d.status(t) : acc), "healthy");
-                                const compColor = STATUS_COLORS[worst];
+                                const compColor = STATUS_TEXT_COLORS[worst];
                                 const labelAbove = cyp < sy;
                                 return (
                                     <g key={comp.key}>
                                         <title>{`${comp.caption} — ${devices.length} device(s)`}</title>
-                                        <line x1={sx} y1={sy} x2={cxp} y2={cyp} stroke="#2c4a6b" strokeWidth={1.5} />
-                                        <circle cx={cxp} cy={cyp} r={6.5} fill="#12324f" stroke={compColor} strokeWidth={1.8} />
-                                        <text x={cxp} y={cyp + (labelAbove ? -10 : 16)} textAnchor="middle" fontSize={9} fill="#cbd5e1">{comp.caption}</text>
+                                        <line x1={sx} y1={sy} x2={cxp} y2={cyp} stroke="#9bc5db" strokeWidth={1.5} />
+                                        <circle cx={cxp} cy={cyp} r={6.5} fill="#fff" stroke={compColor} strokeWidth={1.8} />
+                                        <text x={cxp} y={cyp + (labelAbove ? -10 : 16)} textAnchor="middle" fontSize={9} fill="var(--wind-ink)">{comp.caption}</text>
                                         {devices.map((dev, m) => {
                                             const da = ca + 0.42 * (m - (devices.length - 1) / 2);
                                             const dxp = cxp + Math.cos(da) * 60;
                                             const dyp = cyp + Math.sin(da) * 60;
                                             const st = dev.status(t);
-                                            const color = STATUS_COLORS[st];
+                                            const color = STATUS_TEXT_COLORS[st];
                                             const devAbove = dyp < cyp;
                                             return (
                                                 <g key={dev.key}>
                                                     <title>{`${dev.label} · ${dev.property} = ${dev.value(t)} ${dev.unit} · ${st}`}</title>
-                                                    <line x1={cxp} y1={cyp} x2={dxp} y2={dyp} stroke="#24405f" strokeWidth={1} strokeDasharray="3 3" />
-                                                    <circle cx={dxp} cy={dyp} r={4.2} fill={color} stroke="#0a1830" strokeWidth={1} />
-                                                    <text x={dxp} y={dyp + (devAbove ? -6 : 12)} textAnchor="middle" fontSize={8} fill="#93a7bd">{dev.label}</text>
+                                                    <line x1={cxp} y1={cyp} x2={dxp} y2={dyp} stroke="#9bc5db" strokeWidth={1} strokeDasharray="3 3" />
+                                                    <circle cx={dxp} cy={dyp} r={4.2} fill={color} stroke="#fff" strokeWidth={1} />
+                                                    <text x={dxp} y={dyp + (devAbove ? -6 : 12)} textAnchor="middle" fontSize={8} fill="var(--wind-muted)">{dev.label}</text>
                                                 </g>
                                             );
                                         })}
@@ -2076,12 +2137,12 @@ function RelationshipGraph({ turbines, sites, selectedId, statusFilter, onSelect
                         onMouseLeave={() => setHoveredSite(null)}
                         className="cursor-pointer"
                     >
-                        <circle cx={p.x} cy={p.y} r={16} fill="#0b2747" stroke={SITE_COLORS[i % SITE_COLORS.length]} strokeWidth={2.5} />
-                        <text x={p.x} y={p.y - 22} textAnchor="middle" fontSize={13} fill="#cbd5e1">{p.name}</text>
+                        <circle cx={p.x} cy={p.y} r={16} fill="#e8f4fc" stroke={SITE_CHART_COLORS[i % SITE_CHART_COLORS.length]} strokeWidth={2.5} />
+                        <text x={p.x} y={p.y - 22} textAnchor="middle" fontSize={13} fill="var(--wind-ink)">{p.name}</text>
                     </g>
                 ))}
-                <circle cx={cx} cy={cy} r={24} fill="#0e2a4d" stroke="#6ee7ff" strokeWidth={3} />
-                <text x={cx} y={cy + 4} textAnchor="middle" fontSize={13} fill="#e2e8f0">Fleet</text>
+                <circle cx={cx} cy={cy} r={24} fill="#075985" stroke="#a9cadd" strokeWidth={3} />
+                <text x={cx} y={cy + 4} textAnchor="middle" fontSize={13} fill="#fff">Fleet</text>
             </g>
         </svg>
     );
@@ -2091,7 +2152,7 @@ function App() {
     const initialRoute = parseHash();
     const [seed, setSeed] = useState(0);
     const [selectedId, setSelectedId] = useState(initialRoute.selectedId ?? "SITE-TX-WT-01");
-    const [view, setView] = useState<ViewKey>(initialRoute.view ?? "map");
+    const [view, setView] = useState<ViewKey>(initialRoute.view ?? "vision");
     const [missionTab, setMissionTab] = useState<"overview" | "risk" | "actions">("overview");
     const [detailOpen, setDetailOpen] = useState(false);
     const [focusedTwinPart, setFocusedTwinPart] = useState<TwinPartKey | null>(null);
@@ -2111,18 +2172,26 @@ function App() {
     const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
     const [search, setSearch] = useState("");
 
-    const [question, setQuestion] = useState("Which site has the highest output now?");
+    const [question, setQuestion] = useState("");
+    const [askSource, setAskSource] = useState<AskSource>("auto");
     const [askLoading, setAskLoading] = useState(false);
     const [askError, setAskError] = useState<string | null>(null);
     const [askResult, setAskResult] = useState<AskResult | null>(null);
+    const [askConversation, setAskConversation] = useState<{ question: string; result: AskResult }[]>([]);
+    const askThreadRef = useRef<HTMLDivElement>(null);
     const [askHistory, setAskHistory] = useState<AskHistoryEntry[]>([]);
     const [agentCheckLoading, setAgentCheckLoading] = useState(false);
     const [agentCheckResult, setAgentCheckResult] = useState<DataAgentConnectionResult | null>(null);
     const askCacheRef = useRef<Map<string, { at: number; result: AskResult }>>(new Map());
+    useEffect(() => {
+        if (view === "ask" && askConversation.length > 0) {
+            askThreadRef.current?.scrollIntoView?.({ block: "end" });
+        }
+    }, [askConversation, view]);
     const [writebackMessage, setWritebackMessage] = useState<string | null>(null);
-    const [ackLog, setAckLog] = useState<Record<string, { at: string; by: string }>>(() => JSON.parse(localStorage.getItem("wind-ack-log") ?? "{}"));
+    const [ackLog, setAckLog] = useState<Record<string, { at: string; by: string }>>(() => JSON.parse(window.localStorage.getItem("wind-ack-log") ?? "{}"));
     const [ackMessage, setAckMessage] = useState<string | null>(null);
-    const [operatorRole, setOperatorRole] = useState<OperatorRole>(() => normalizeOperatorRole(localStorage.getItem("wind-operator-role")));
+    const [operatorRole, setOperatorRole] = useState<OperatorRole>(() => normalizeOperatorRole(window.localStorage.getItem("wind-operator-role")));
     const [showAcked, setShowAcked] = useState(false);
     const [graphFilter, setGraphFilter] = useState<StatusFilter>("all");
     const [graphNonce, setGraphNonce] = useState(0);
@@ -2153,7 +2222,7 @@ function App() {
     const [demoRunLog, setDemoRunLog] = useState<MissionReportEvent[]>([]);
     const [runHistory, setRunHistory] = useState<MissionReport[]>(() => {
         try {
-            return JSON.parse(localStorage.getItem("wind-run-history") ?? "[]") as MissionReport[];
+            return JSON.parse(window.localStorage.getItem("wind-run-history") ?? "[]") as MissionReport[];
         } catch {
             return [];
         }
@@ -2167,7 +2236,7 @@ function App() {
     const [selectedEvidenceId, setSelectedEvidenceId] = useState(MOCK_WIND_EVIDENCE[0]?.id ?? "");
     const [responderShiftFilter, setResponderShiftFilter] = useState<"all" | "day" | "swing" | "night">(() => currentShiftByHour(new Date().getHours()));
     const [onCallOnly, setOnCallOnly] = useState(true);
-    const [responderLoad, setResponderLoad] = useState<Record<string, number>>(() => JSON.parse(localStorage.getItem("wind-responder-load") ?? "{}"));
+    const [responderLoad, setResponderLoad] = useState<Record<string, number>>(() => JSON.parse(window.localStorage.getItem("wind-responder-load") ?? "{}"));
     const [escalationStage, setEscalationStage] = useState<EscalationStage>("none");
     const [demoRunCount, setDemoRunCount] = useState(0);
     const [historyWindow, setHistoryWindow] = useState<HistoryWindow>("6h");
@@ -2178,11 +2247,11 @@ function App() {
     const historyLimit = historyPointLimit(historyWindow);
 
     useEffect(() => {
-        localStorage.setItem("wind-operator-role", operatorRole);
+        window.localStorage.setItem("wind-operator-role", operatorRole);
     }, [operatorRole]);
 
     useEffect(() => {
-        localStorage.setItem("wind-responder-load", JSON.stringify(responderLoad));
+        window.localStorage.setItem("wind-responder-load", JSON.stringify(responderLoad));
     }, [responderLoad]);
 
     useEffect(() => {
@@ -2194,6 +2263,9 @@ function App() {
     }, [live, refreshMs]);
 
     useEffect(() => {
+        if (isLocalDemoMode()) {
+            return;
+        }
         ensureOntologySites(
             SITES.map((s) => ({
                 siteId: s.id,
@@ -2209,6 +2281,9 @@ function App() {
     }, []);
 
     useEffect(() => {
+        if (isLocalDemoMode()) {
+            return;
+        }
         let cancelled = false;
         const seeds = twinDeviceSeeds(TWIN_COMPONENT_DEVICES);
         void (async () => {
@@ -2232,6 +2307,9 @@ function App() {
     }, []);
 
     useEffect(() => {
+        if (isLocalDemoMode()) {
+            return;
+        }
         let cancelled = false;
         ensureSignalThresholds(thresholdRows())
             .then(setThresholdsPublished)
@@ -2421,6 +2499,10 @@ function App() {
     }, [historyLimit, selectedId]);
 
     const loadNotes = useCallback(async () => {
+        if (isLocalDemoMode()) {
+            setNotes([]);
+            return;
+        }
         setNotesLoading(true);
         try {
             setNotes(await recentDispatchNotes(8));
@@ -2432,6 +2514,10 @@ function App() {
     }, []);
 
     const loadOrders = useCallback(async () => {
+        if (isLocalDemoMode()) {
+            setMaintenanceOrders([]);
+            return;
+        }
         try {
             setMaintenanceOrders(await recentMaintenanceOrders(10));
         } catch {
@@ -2451,7 +2537,7 @@ function App() {
         const entry = { at: new Date().toISOString(), by: "operator" };
         setAckLog((prev) => {
             const next = { ...prev, [t.id]: entry };
-            localStorage.setItem("wind-ack-log", JSON.stringify(next));
+            window.localStorage.setItem("wind-ack-log", JSON.stringify(next));
             return next;
         });
         setAckMessage(`Acknowledged ${t.id}…`);
@@ -2504,7 +2590,7 @@ function App() {
             }
             prev[t.id] = t.status;
         });
-        if (newlyAlarming.length === 0) {
+        if (newlyAlarming.length === 0 || isLocalDemoMode()) {
             return;
         }
         setAutoLogCount((c) => c + newlyAlarming.length);
@@ -2635,6 +2721,8 @@ function App() {
     const slaRemainingMin = orderAgeMin == null ? orderSlaMin : Math.max(0, orderSlaMin - orderAgeMin);
     const isSlaOverdue = orderAgeMin != null && orderAgeMin > orderSlaMin;
     const slaState = slaUrgency(orderAgeMin ?? 0, orderSlaMin);
+    const slaTextColor = slaState.level === "ok" ? STATUS_TEXT_COLORS.healthy
+        : slaState.level === "warning" ? STATUS_TEXT_COLORS.warning : STATUS_TEXT_COLORS.alarm;
     const escalationTimeline = buildEscalationTimeline(escalationStage, isSlaOverdue);
     const canEscalateRegional = escalationStage === "manager" && isSlaOverdue;
     const missionChallenge = useMemo(
@@ -2699,9 +2787,9 @@ function App() {
             void loadOrders();
             return true;
         } catch {
-            const fallback = JSON.parse(localStorage.getItem("wind-workorders") ?? "[]") as unknown[];
+            const fallback = JSON.parse(window.localStorage.getItem("wind-workorders") ?? "[]") as unknown[];
             fallback.push(order);
-            localStorage.setItem("wind-workorders", JSON.stringify(fallback));
+            window.localStorage.setItem("wind-workorders", JSON.stringify(fallback));
             setWoMessage(`Backend unreachable. Work order saved locally (${fallback.length}).`);
             return true;
         }
@@ -3128,10 +3216,11 @@ function App() {
         }
     }, [view, demoScriptStep]);
 
-    const runAsk = useCallback(async (override?: string) => {
+    const runAsk = useCallback(async (override?: string, sourceOverride?: AskSource) => {
         setAskLoading(true);
         setAskError(null);
         try {
+            const source = sourceOverride ?? askSource;
             const trimmed = (override ?? question).trim();
             if (!trimmed) {
                 throw new Error("Please enter a question.");
@@ -3145,9 +3234,11 @@ function App() {
             const cacheKey = `${normalizeAskQuestion(trimmed)}|${signature}`;
             const now = Date.now();
             const cached = askCacheRef.current.get(cacheKey);
-            if (cached && now - cached.at <= ASK_CACHE_TTL_MS) {
+            if (source === "auto" && (isLocalDemoMode() || !fabricIqUrl()) && cached && now - cached.at <= ASK_CACHE_TTL_MS) {
                 const cachedResult = { ...cached.result, cacheHit: true };
                 setAskResult(cachedResult);
+                setAskConversation((prev) => [...prev, { question: trimmed, result: cachedResult }].slice(-ASK_HISTORY_MAX));
+                setQuestion((current) => current.trim() === trimmed ? "" : current);
                 setAskHistory((prev) => [{
                     at: new Date().toISOString(),
                     question: trimmed,
@@ -3187,7 +3278,7 @@ function App() {
                 },
                 topAlerts,
                 topOutput,
-                telemetry: turbines.slice(0, 24).map((t) => ({
+                telemetry: turbines.map((t) => ({
                     id: t.id,
                     siteId: t.siteId,
                     siteName: t.siteName,
@@ -3197,10 +3288,10 @@ function App() {
                     vibrationMmS: t.vibrationMmS,
                     status: t.status,
                 })),
-            });
+            }, { localOnly: isLocalDemoMode(), source });
 
             const storable = { ...result, cacheHit: false };
-            askCacheRef.current.set(cacheKey, { at: now, result: storable });
+            if (source === "auto" && (isLocalDemoMode() || !fabricIqUrl())) askCacheRef.current.set(cacheKey, { at: now, result: storable });
             if (askCacheRef.current.size > 80) {
                 const oldest = askCacheRef.current.keys().next().value as string | undefined;
                 if (oldest) {
@@ -3208,6 +3299,8 @@ function App() {
                 }
             }
             setAskResult(storable);
+            setAskConversation((prev) => [...prev, { question: trimmed, result: storable }].slice(-ASK_HISTORY_MAX));
+            setQuestion((current) => current.trim() === trimmed ? "" : current);
             setAskHistory((prev) => [{
                 at: new Date().toISOString(),
                 question: trimmed,
@@ -3222,12 +3315,12 @@ function App() {
         } finally {
             setAskLoading(false);
         }
-    }, [question, selected.id, selected.siteName, turbines]);
+    }, [askSource, question, selected.id, selected.siteName, turbines]);
 
     // Keep a stable ref to the latest runAsk so the guided demo (declared earlier)
     // can trigger a Fabric IQ query without a forward reference.
     useEffect(() => {
-        runAskRef.current = runAsk;
+        runAskRef.current = (override) => runAsk(override, "auto");
     }, [runAsk]);
 
     const runAgentConnectionCheck = useCallback(async () => {
@@ -3275,7 +3368,7 @@ function App() {
             setWbNote("");
             void loadNotes();
         } catch {
-            const fallback = JSON.parse(localStorage.getItem("wind-writeback-log") ?? "[]") as unknown[];
+            const fallback = JSON.parse(window.localStorage.getItem("wind-writeback-log") ?? "[]") as unknown[];
             fallback.push({
                 turbineId: selected.id,
                 siteId: selected.siteId,
@@ -3284,7 +3377,7 @@ function App() {
                 note: composedNote,
                 createdAt: new Date().toISOString(),
             });
-            localStorage.setItem("wind-writeback-log", JSON.stringify(fallback));
+            window.localStorage.setItem("wind-writeback-log", JSON.stringify(fallback));
             setWritebackMessage(`Backend unreachable. Saved locally (${fallback.length} records).`);
         }
     }, [
@@ -3309,18 +3402,18 @@ function App() {
         label: s.name,
         value: s.sitePowerMw,
         display: `${s.sitePowerMw.toFixed(2)} MW`,
-        color: SITE_COLORS[i % SITE_COLORS.length],
+        color: SITE_CHART_COLORS[i % SITE_CHART_COLORS.length],
     }));
     const topBars = topPerformers.map((t) => ({
         label: t.id,
         value: t.powerKw,
         display: `${t.powerKw.toLocaleString()} kW`,
-        color: STATUS_COLORS[t.status],
+        color: STATUS_TEXT_COLORS[t.status],
     }));
     const powerCurve = visibleTurbines.map((t) => ({
         x: t.windMs,
         y: t.powerKw,
-        color: STATUS_COLORS[t.status],
+        color: STATUS_TEXT_COLORS[t.status],
         label: `${t.id} · ${t.windMs} m/s · ${t.powerKw.toLocaleString()} kW · ${t.status}`,
     }));
     const curvePowerMax = Math.max(1000, ...powerCurve.map((p) => p.y));
@@ -3559,7 +3652,7 @@ function App() {
                 value={siteFilter}
                 onChange={(e) => setSiteFilter(e.target.value)}
                 aria-label="Filter by site"
-                className="rounded border border-slate-700 bg-[#08142a] px-2 py-1"
+                className="rounded border border-border bg-card px-2 py-1"
             >
                 <option value="all">All sites</option>
                 {sites.map((s) => (
@@ -3567,14 +3660,14 @@ function App() {
                 ))}
             </select>
 
-            <div role="group" aria-label="Filter by status" className="flex overflow-hidden rounded border border-slate-700">
+            <div role="group" aria-label="Filter by status" className="flex overflow-hidden rounded border border-border">
                 {(["all", "healthy", "warning", "alarm"] as StatusFilter[]).map((s) => (
                     <button
                         key={s}
                         type="button"
                         onClick={() => setStatusFilter(s)}
                         aria-pressed={statusFilter === s}
-                        className={`px-2 py-1 capitalize ${statusFilter === s ? "bg-cyan-600 text-white" : "bg-[#08142a] text-slate-300"}`}
+                        className={`px-2 py-1 capitalize ${statusFilter === s ? "bg-primary text-white" : "bg-card text-muted-foreground"}`}
                     >
                         {s}
                     </button>
@@ -3587,14 +3680,14 @@ function App() {
                 onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
                 placeholder="Find turbine…"
                 aria-label="Find turbine by id"
-                className="w-32 rounded border border-slate-700 bg-[#08142a] px-2 py-1"
+                className="w-32 rounded border border-border bg-card px-2 py-1"
             />
 
             {(siteFilter !== "all" || statusFilter !== "all") && (
                 <button
                     type="button"
                     onClick={() => { setSiteFilter("all"); setStatusFilter("all"); }}
-                    className="rounded bg-slate-700/80 px-2 py-1 text-white"
+                    className="rounded bg-primary px-2 py-1 text-white"
                 >
                     Clear
                 </button>
@@ -3603,7 +3696,9 @@ function App() {
     );
 
     const activeViewMeta = VIEW_META[view];
-    const activeViewAura = VIEW_AURA[view];
+    const activeViewAura = view === "vision" || view === "report" || view === "powerbi"
+        ? "transparent"
+        : "radial-gradient(circle at 40% 50%, rgba(37, 138, 189, 0.14), transparent)";
     const mapFocusKey = `${selected.id}-${selected.status}-${selected.powerKw}`;
     const incidentMode = alarms >= 3 ? "critical" : alarms > 0 || warnings >= 4 ? "elevated" : "normal";
     const missionState = incidentMode === "critical" ? "Incident" : incidentMode === "elevated" ? "Watch" : "Nominal";
@@ -3653,7 +3748,7 @@ function App() {
     }, [jurySnapshot]);
 
     useEffect(() => {
-        localStorage.setItem("wind-run-history", JSON.stringify(runHistory.slice(0, 10)));
+        window.localStorage.setItem("wind-run-history", JSON.stringify(runHistory.slice(0, 10)));
     }, [runHistory]);
 
     useEffect(() => {
@@ -3769,50 +3864,50 @@ function App() {
     }, [handleOpenMissionReport]);
 
     return (
-        <main className="wow-surface relative flex h-full flex-col overflow-hidden bg-[radial-gradient(circle_at_12%_8%,#202833_0%,#12171f_52%,#0d1016_100%)] text-slate-100">
-            <div className="pointer-events-none absolute -left-24 -top-28 h-72 w-72 rounded-full bg-[#b8c1cc]/10 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-24 right-[-5rem] h-80 w-80 rounded-full bg-[#7bc47f]/10 blur-3xl" />
+        <main className="wind-app-shell wow-surface relative flex h-full flex-col overflow-hidden bg-background text-foreground">
+            <div className="pointer-events-none absolute -left-24 -top-28 h-72 w-72 rounded-full bg-primary/10 blur-3xl" />
+            <div className="pointer-events-none absolute -bottom-24 right-[-5rem] h-80 w-80 rounded-full bg-primary/10 blur-3xl" />
 
-            <header className="header-shell wow-header animate-rise relative z-40 flex flex-wrap items-center gap-3 border-b border-[#2a313b]/70 bg-[#151a20d9] px-3 py-3 backdrop-blur-sm sm:px-5">
+            <header className="header-shell wow-header animate-rise relative z-40 flex flex-wrap items-center gap-3 border-b border-border bg-card px-3 py-3 backdrop-blur-sm sm:px-5">
                 <div className="header-brand mr-2">
-                    <p className="text-[11px] uppercase tracking-[0.2em] text-[#b8c1cc]">Fabric Rayfin App</p>
+                    <p className="text-[11px] uppercase tracking-[0.2em] text-primary">Fabric Rayfin App</p>
                     <h1 className="header-title text-xl font-semibold leading-tight">Geo Wind Twin Command Center</h1>
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px]">
-                        <span className={`rounded-full px-2 py-0.5 font-semibold ${missionState === "Incident" ? "bg-red-900/50 text-red-200" : missionState === "Watch" ? "bg-amber-900/50 text-amber-200" : "bg-emerald-900/50 text-emerald-200"}`}>
+                        <span className={`rounded-full px-2 py-0.5 font-semibold ${missionState === "Incident" ? "bg-rose-100 text-wind-alarm" : missionState === "Watch" ? "bg-amber-100 text-wind-warning" : "bg-emerald-100 text-wind-healthy"}`}>
                             {missionState}
                         </span>
-                        <span className="header-context text-slate-400">{activeViewMeta.title}</span>
+                        <span className="header-context text-muted-foreground">{activeViewMeta.title}</span>
                     </div>
                 </div>
 
-                <div className="view-spotlight header-spotlight tile-uniform hidden min-w-[320px] rounded-xl border border-[#b8c1cc]/35 bg-[#1a2027d9] px-4 py-3 lg:block">
-                    <p className="text-[10px] uppercase tracking-[0.18em] text-[#b8c1cc]/95">Now Viewing</p>
-                    <p className="text-base font-semibold text-[#e7edf5]">{activeViewMeta.title}</p>
-                    <p className="text-xs text-slate-300/90">{activeViewMeta.subtitle}</p>
+                <div className="view-spotlight header-spotlight tile-uniform hidden min-w-[320px] rounded-xl border border-border bg-card px-4 py-3 lg:block">
+                    <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Now Viewing</p>
+                    <p className="text-base font-semibold text-foreground">{activeViewMeta.title}</p>
+                    <p className="text-xs text-muted-foreground">{activeViewMeta.subtitle}</p>
                 </div>
 
                 <div className="header-kpi-grid flex flex-wrap items-center gap-2">
-                    <KpiPill label="Fleet" value={`${(fleetPower / 1000).toFixed(2)} MW`} color="#b8c1cc" />
-                    <KpiPill label="Alarm" value={String(alarms)} color={STATUS_COLORS.alarm} />
-                    <KpiPill label="Capacity" value={`${capacityFactor.toFixed(0)}%`} color="#7bc47f" />
-                    <div className="metric-wow tile-uniform kpi-tile rounded-lg border border-[#2a313b]/80 bg-[#1a1f26d6] px-3 py-2">
-                        <p className="tile-label text-[10px] uppercase tracking-wide text-slate-400">Health Mix</p>
+                    <KpiPill label="Fleet" value={`${(fleetPower / 1000).toFixed(2)} MW`} color="var(--wind-blue)" />
+                    <KpiPill label="Alarm" value={String(alarms)} color={STATUS_TEXT_COLORS.alarm} />
+                    <KpiPill label="Capacity" value={`${capacityFactor.toFixed(0)}%`} color={STATUS_TEXT_COLORS.healthy} />
+                    <div className="metric-wow tile-uniform kpi-tile rounded-lg border border-border bg-card px-3 py-2">
+                        <p className="tile-label text-[10px] uppercase tracking-wide text-muted-foreground">Health Mix</p>
                         <p className="tile-value text-base font-semibold leading-tight">
-                            <span style={{ color: STATUS_COLORS.healthy }}>H {healthy}</span>
-                            <span className="text-slate-500"> · </span>
-                            <span style={{ color: STATUS_COLORS.warning }}>W {warnings}</span>
-                            <span className="text-slate-500"> · </span>
-                            <span className="text-slate-200">T {visibleTurbines.length}/{turbines.length}</span>
+                            <span style={{ color: STATUS_TEXT_COLORS.healthy }}>H {healthy}</span>
+                            <span className="text-muted-foreground"> · </span>
+                            <span style={{ color: STATUS_TEXT_COLORS.warning }}>W {warnings}</span>
+                            <span className="text-muted-foreground"> · </span>
+                            <span className="text-foreground">T {visibleTurbines.length}/{turbines.length}</span>
                         </p>
                     </div>
                 </div>
 
-                <div className="header-controls ml-auto flex w-full flex-wrap items-center justify-end gap-2 text-xs text-slate-300 sm:w-auto">
+                <div className="header-controls ml-auto flex w-full flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground sm:w-auto">
                     <div className="relative">
                         <button
                             type="button"
                             onClick={() => setDemoPanelOpen((v) => !v)}
-                            className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-semibold ${demoPanelOpen || autoPlayRunning ? "border-cyan-400 bg-cyan-600/25 text-cyan-100" : "border-cyan-700/50 bg-[#08182c] text-cyan-200 hover:bg-cyan-900/30"}`}
+                            className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-semibold ${demoPanelOpen || autoPlayRunning ? "border-primary bg-primary text-white" : "border-input bg-card text-primary hover:bg-accent"}`}
                             aria-expanded={demoPanelOpen}
                             aria-haspopup="dialog"
                             title="Guided demo script"
@@ -3823,39 +3918,39 @@ function App() {
                         {demoPanelOpen && (
                             <>
                                 <button type="button" aria-label="Close demo panel" onClick={() => setDemoPanelOpen(false)} className="fixed inset-0 z-[190] cursor-default" />
-                                <div role="dialog" aria-modal="true" aria-label="Guided demo script" className="absolute right-0 top-[calc(100%+0.5rem)] z-[200] flex max-w-[92vw] flex-wrap items-center gap-2 rounded-2xl border border-cyan-500/50 bg-[#0a1526] px-2 py-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">
-                                    <span className="pl-1 text-[10px] font-semibold uppercase tracking-wide text-cyan-300">Demo</span>
+                                <div role="dialog" aria-modal="true" aria-label="Guided demo script" className="absolute right-0 top-[calc(100%+0.5rem)] z-[200] flex max-w-[92vw] flex-wrap items-center gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 text-foreground shadow-[0_12px_40px_rgba(18,50,75,0.18)]">
+                                    <span className="pl-1 text-[10px] font-semibold uppercase tracking-wide text-primary">Demo</span>
                                     <button
                                         type="button"
                                         onClick={() => setDemoStepIndex((i) => Math.max(0, i - 1))}
                                         disabled={autoPlayRunning || demoStepIndex === 0}
-                                        className="rounded-full border border-slate-700 bg-[#0a1830] px-2 py-0.5 text-xs text-slate-200 hover:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                        className="rounded-full border border-input bg-card px-2 py-0.5 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
                                         aria-label="Previous step"
                                         title="Previous step (←)"
                                     >
                                         ◀
                                     </button>
-                                    <span className="whitespace-nowrap text-[11px] text-slate-100">
-                                        <span className="text-cyan-300/80">{demoStepIndex + 1}/{demoScriptSteps.length}</span>{" "}
+                                    <span className="whitespace-nowrap text-[11px] text-foreground">
+                                        <span className="text-primary">{demoStepIndex + 1}/{demoScriptSteps.length}</span>{" "}
                                         <span className="font-semibold">{demoScriptSteps[demoStepIndex]?.label.replace(/^\d+\.\s*/, "")}</span>
                                     </span>
                                     <button
                                         type="button"
                                         onClick={() => setDemoStepIndex((i) => Math.min(demoScriptSteps.length - 1, i + 1))}
                                         disabled={autoPlayRunning || demoStepIndex >= demoScriptSteps.length - 1}
-                                        className="rounded-full border border-slate-700 bg-[#0a1830] px-2 py-0.5 text-xs text-slate-200 hover:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                        className="rounded-full border border-input bg-card px-2 py-0.5 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
                                         aria-label="Next step"
                                         title="Next step (→)"
                                     >
                                         ▶
                                     </button>
-                                    <span className="mx-0.5 h-4 w-px bg-slate-700" />
+                                    <span className="mx-0.5 h-4 w-px bg-border" />
                                     <button
                                         type="button"
                                         onClick={() => void demoScriptSteps[demoStepIndex]?.action()}
                                         disabled={autoPlayRunning}
                                         title="Run current step (Enter)"
-                                        className="rounded-full border border-cyan-600/70 bg-cyan-900/25 px-2.5 py-0.5 text-[11px] font-medium text-cyan-100 hover:bg-cyan-800/40 disabled:cursor-not-allowed disabled:opacity-60"
+                                        className="rounded-full border border-input bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
                                     >
                                         Run step
                                     </button>
@@ -3863,11 +3958,11 @@ function App() {
                                         type="button"
                                         onClick={() => void handleAutoRunDemo()}
                                         disabled={autoPlayRunning}
-                                        className="rounded-full bg-cyan-600 px-3 py-0.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-60"
+                                        className="rounded-full bg-primary px-3 py-0.5 text-[11px] font-semibold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
                                     >
                                         {autoPlayRunning ? "Running…" : "Run all"}
                                     </button>
-                                    <button type="button" onClick={() => setDemoPanelOpen(false)} className="rounded-full px-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label="Close demo panel">✕</button>
+                                    <button type="button" onClick={() => setDemoPanelOpen(false)} className="rounded-full px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Close demo panel">✕</button>
                                 </div>
                             </>
                         )}
@@ -3880,37 +3975,37 @@ function App() {
 
             {demoIntroOpen && (
                 <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/60 p-4" onClick={() => setDemoIntroOpen(false)}>
-                    <div role="dialog" aria-modal="true" aria-label="Guided demo introduction" className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-[#0a1526] p-5 shadow-[0_24px_70px_rgba(0,0,0,0.7)]" onClick={(e) => e.stopPropagation()}>
+                    <div role="dialog" aria-modal="true" aria-label="Guided demo introduction" className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-card p-5 text-foreground shadow-[0_24px_70px_rgba(0,0,0,0.7)]" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-start justify-between gap-3">
                             <div>
-                                <p className="text-[11px] uppercase tracking-[0.18em] text-cyan-300">Guided Demo</p>
-                                <h2 className="mt-0.5 text-lg font-semibold text-slate-100">Incident triage & dispatch walkthrough</h2>
+                                <p className="text-[11px] uppercase tracking-[0.18em] text-primary">Guided Demo</p>
+                                <h2 className="mt-0.5 text-lg font-semibold text-foreground">Incident triage & dispatch walkthrough</h2>
                             </div>
-                            <button type="button" onClick={() => setDemoIntroOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label="Close intro">✕</button>
+                            <button type="button" onClick={() => setDemoIntroOpen(false)} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Close intro">✕</button>
                         </div>
 
-                        <div className="mt-3 rounded-lg border border-[#2a313b]/70 bg-[#101925] p-3 text-xs text-slate-300">
+                        <div className="mt-3 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
                             <p>We will walk through four scripted steps on the most critical turbine:</p>
                             <ol className="mt-2 space-y-1">
                                 {demoScriptSteps.map((step, i) => (
                                     <li key={step.id} className="flex gap-2">
-                                        <span className="text-cyan-300">{i + 1}.</span>
-                                        <span><span className="font-medium text-slate-100">{step.label.replace(/^\d+\.\s*/, "")}</span> — {step.detail}</span>
+                                        <span className="text-primary">{i + 1}.</span>
+                                        <span><span className="font-medium text-foreground">{step.label.replace(/^\d+\.\s*/, "")}</span> — {step.detail}</span>
                                     </li>
                                 ))}
                             </ol>
                         </div>
 
                         <div className="mt-3 grid grid-cols-3 gap-2 text-[11px]">
-                            <div className="rounded bg-[#101925] px-2 py-1.5"><p className="text-slate-400">Turbine</p><p className="font-semibold text-slate-100">{selected.id}</p></div>
-                            <div className="rounded bg-[#101925] px-2 py-1.5"><p className="text-slate-400">Cause</p><p className="font-semibold text-cyan-200">{suggestedComponent}</p></div>
-                            <div className="rounded bg-[#101925] px-2 py-1.5"><p className="text-slate-400">Priority</p><p className="font-semibold text-amber-200">{suggestedPriority}</p></div>
+                            <div className="rounded bg-card px-2 py-1.5"><p className="text-muted-foreground">Turbine</p><p className="font-semibold text-foreground">{selected.id}</p></div>
+                            <div className="rounded bg-card px-2 py-1.5"><p className="text-muted-foreground">Cause</p><p className="font-semibold text-primary">{suggestedComponent}</p></div>
+                            <div className="rounded bg-card px-2 py-1.5"><p className="text-muted-foreground">Priority</p><p className="font-semibold text-wind-warning">{suggestedPriority}</p></div>
                         </div>
-                        {primaryResponder && <p className="mt-2 text-[11px] text-slate-400">Lead technician: <span className="font-medium text-slate-200">{primaryResponder.name}</span> · {primaryResponder.role}</p>}
+                        {primaryResponder && <p className="mt-2 text-[11px] text-muted-foreground">Lead technician: <span className="font-medium text-foreground">{primaryResponder.name}</span> · {primaryResponder.role}</p>}
 
                         <div className="mt-4 flex gap-2">
-                            <button type="button" onClick={() => setDemoIntroOpen(false)} className="flex-1 rounded border border-slate-600 bg-[#0a1830] px-3 py-2 text-sm font-medium text-slate-200 hover:border-slate-400">Cancel</button>
-                            <button type="button" onClick={handleStartDemoFromIntro} className="flex-1 rounded bg-cyan-600 px-3 py-2 text-sm font-semibold text-white hover:bg-cyan-500">Start demo</button>
+                            <button type="button" onClick={() => setDemoIntroOpen(false)} className="flex-1 rounded border border-input bg-secondary px-3 py-2 text-sm font-medium text-foreground hover:border-slate-400">Cancel</button>
+                            <button type="button" onClick={handleStartDemoFromIntro} className="flex-1 rounded bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary/90">Start demo</button>
                         </div>
                     </div>
                 </div>
@@ -3920,39 +4015,39 @@ function App() {
                 const narration = demoNarration(demoScriptStep);
                 return (
                     <div className="pointer-events-none fixed inset-x-0 top-2 z-[210] flex justify-center px-4">
-                        <div role="status" aria-live="polite" className="pointer-events-auto w-full max-w-[760px] rounded-xl border border-cyan-500/50 bg-[#061224f7] px-5 py-3.5 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-md">
+                        <div role="status" aria-live="polite" className="pointer-events-auto w-full max-w-[760px] rounded-xl border border-cyan-500/50 bg-card/95 px-5 py-3.5 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-md">
                             <div className="flex items-center justify-between gap-2">
-                                <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-200">
+                                <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
                                     Demo narration · Step {narration.index} of {narration.total}
                                 </span>
                                 <div className="flex items-center gap-2">
-                                    {autoPlayRunning && <span className="text-[10px] text-cyan-300/80">Auto-playing</span>}
+                                    {autoPlayRunning && <span className="text-[10px] text-primary/80">Auto-playing</span>}
                                     {!autoPlayRunning && (
-                                        <button type="button" onClick={() => setDemoScriptStep("idle")} className="rounded px-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label="Dismiss narration">✕</button>
+                                        <button type="button" onClick={() => setDemoScriptStep("idle")} className="rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Dismiss narration">✕</button>
                                     )}
                                 </div>
                             </div>
-                            <p className="mt-1.5 text-base font-semibold text-slate-100">{narration.title}</p>
-                            <p className="mt-0.5 text-sm leading-5 text-slate-300">{narration.caption}</p>
+                            <p className="mt-1.5 text-base font-semibold text-foreground">{narration.title}</p>
+                            <p className="mt-0.5 text-sm leading-5 text-muted-foreground">{narration.caption}</p>
                             {(narration.focus || narration.action) && (
-                                <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-cyan-500/20 bg-[#08182c] px-2.5 py-2 text-xs sm:flex-row sm:items-start sm:gap-4">
+                                <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-cyan-500/20 bg-muted px-2.5 py-2 text-xs sm:flex-row sm:items-start sm:gap-4">
                                     {narration.focus && (
-                                        <span className="flex flex-1 items-start gap-1.5 text-slate-200"><span aria-hidden="true">👁</span><span><span className="font-semibold text-cyan-200">See:</span> {narration.focus}</span></span>
+                                        <span className="flex flex-1 items-start gap-1.5 text-foreground"><span aria-hidden="true">👁</span><span><span className="font-semibold text-primary">See:</span> {narration.focus}</span></span>
                                     )}
                                     {narration.action && (
-                                        <span className="flex flex-1 items-start gap-1.5 text-slate-200"><span aria-hidden="true">🖱</span><span><span className="font-semibold text-cyan-200">Action:</span> {narration.action}</span></span>
+                                        <span className="flex flex-1 items-start gap-1.5 text-foreground"><span aria-hidden="true">🖱</span><span><span className="font-semibold text-primary">Action:</span> {narration.action}</span></span>
                                     )}
                                 </div>
                             )}
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
-                                <span className="rounded bg-[#0a1830] px-1.5 py-0.5 font-semibold text-cyan-100">{selected.id}</span>
-                                <span className="rounded bg-[#0a1830] px-1.5 py-0.5 text-slate-300">{suggestedComponent}</span>
-                                <span className={`rounded px-1.5 py-0.5 font-semibold ${suggestedPriority === "P1" ? "bg-rose-900/50 text-rose-200" : suggestedPriority === "P2" ? "bg-amber-900/50 text-amber-200" : "bg-emerald-900/50 text-emerald-200"}`}>{suggestedPriority}</span>
-                                {primaryResponder && <span className="rounded bg-[#0a1830] px-1.5 py-0.5 text-slate-300">Lead: {primaryResponder.name}</span>}
+                                <span className="rounded bg-secondary px-1.5 py-0.5 font-semibold text-primary">{selected.id}</span>
+                                <span className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">{suggestedComponent}</span>
+                                <span className={`rounded px-1.5 py-0.5 font-semibold ${suggestedPriority === "P1" ? "bg-rose-100 text-wind-alarm" : suggestedPriority === "P2" ? "bg-amber-100 text-wind-warning" : "bg-emerald-100 text-wind-healthy"}`}>{suggestedPriority}</span>
+                                {primaryResponder && <span className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">Lead: {primaryResponder.name}</span>}
                             </div>
                             <div className="mt-2 flex gap-1">
                                 {Array.from({ length: narration.total }).map((_, i) => (
-                                    <span key={i} className={`h-1 flex-1 rounded-full ${i < narration.index ? "bg-cyan-400" : "bg-slate-700"}`} />
+                                    <span key={i} className={`h-1 flex-1 rounded-full ${i < narration.index ? "bg-cyan-400" : "bg-primary"}`} />
                                 ))}
                             </div>
                         </div>
@@ -3968,7 +4063,7 @@ function App() {
                                 ? `Incident mode active: ${alarms} alarms in scope. Focus on immediate triage and dispatch.`
                                 : `Watch mode active: ${warnings} warnings in scope. Escalation trend detected.`}
                         </p>
-                        <button type="button" onClick={() => setView("alerts")} className="rounded bg-black/25 px-2 py-1 text-[11px] font-semibold text-white hover:bg-black/40">
+                        <button type="button" onClick={() => setView("alerts")} className={`rounded px-2 py-1 text-[11px] font-semibold text-white ${incidentMode === "critical" ? "bg-wind-alarm hover:bg-wind-alarm/90" : "bg-wind-warning hover:bg-wind-warning/90"}`}>
                             Open Triage
                         </button>
                     </div>
@@ -3978,13 +4073,18 @@ function App() {
             <div className="flex min-h-0 flex-1 flex-col md:flex-row">
                 <NavRail view={view} onChange={setView} badges={{ alerts: unackedAlerts.length }} />
 
-                <section key={view} className="view-stage relative min-h-0 flex-1 animate-rise" style={{ animationDelay: "80ms" }}>
+                <section key={view} className={`view-stage relative min-h-0 min-w-0 flex-1 animate-rise ${view === "vision" || view === "report" || view === "powerbi" ? "overflow-auto" : ""}`} style={{ animationDelay: "80ms" }}>
                     <div className="pointer-events-none absolute left-3 right-3 top-2 z-0 h-24 rounded-2xl blur-2xl" style={{ background: activeViewAura }} />
-                    <div className="view-spotlight mx-4 mt-3 rounded-xl border border-[#b8c1cc]/30 bg-[#1a2027d2] px-3 py-2 lg:hidden">
-                        <p className="text-[10px] uppercase tracking-[0.18em] text-[#b8c1cc]/90">Now Viewing</p>
-                        <p className="text-sm font-semibold text-[#e7edf5]">{activeViewMeta.title}</p>
-                        <p className="text-[11px] text-slate-300/90">{activeViewMeta.subtitle}</p>
-                    </div>
+                    {view !== "vision" && view !== "report" && <div className="view-spotlight mx-4 mt-3 rounded-xl border border-border bg-card px-3 py-2 lg:hidden">
+                        <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground/90">Now Viewing</p>
+                        <p className="text-sm font-semibold text-foreground">{activeViewMeta.title}</p>
+                        <p className="text-[11px] text-muted-foreground/90">{activeViewMeta.subtitle}</p>
+                    </div>}
+
+                    {view === "vision" && <WindVision readings={turbines} fromFabric={Boolean(liveView)} onNavigate={setView} />}
+                    {view === "report" && <WindFleetReport readings={turbines} fromFabric={Boolean(liveView)}
+                        onInspect={(id) => { setSelectedId(id); setView("twin"); }} />}
+                    {view === "powerbi" && <PowerBIReport />}
 
                     {view === "map" && (
                         <div className="relative h-full min-h-[420px] md:min-h-[520px]">
@@ -3994,24 +4094,24 @@ function App() {
                                 </Suspense>
                             </SceneErrorBoundary>
 
-                            <div className="absolute left-2 right-2 top-2 rounded-lg border border-slate-700/60 bg-[#06101fd9] p-2 backdrop-blur sm:left-3 sm:right-auto sm:max-w-[78%] lg:right-[350px] lg:max-w-[calc(100%-366px)]">
+                            <div className="absolute left-2 right-2 top-2 rounded-lg border border-border bg-card/95 p-2 backdrop-blur sm:left-3 sm:right-auto sm:max-w-[78%] lg:right-[350px] lg:max-w-[calc(100%-366px)]">
                                 {toolbar}
                             </div>
 
-                            <div key={mapFocusKey} className="mission-panel absolute right-3 top-3 hidden w-[330px] rounded-xl border border-cyan-400/30 bg-[#051224e4] p-3 backdrop-blur-md lg:block">
+                            <div key={mapFocusKey} className="mission-panel absolute right-3 top-3 hidden w-[330px] rounded-xl border border-cyan-400/30 bg-card/95 p-3 backdrop-blur-md lg:block">
                                 <div className="flex items-center justify-between">
-                                    <p className="text-[10px] uppercase tracking-[0.16em] text-cyan-300/90">Mission Panel</p>
-                                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${isLiveTelemetryConfigured() ? "bg-emerald-900/50 text-emerald-200" : "bg-amber-900/50 text-amber-200"}`}>
+                                    <p className="text-[10px] uppercase tracking-[0.16em] text-primary/90">Mission Panel</p>
+                                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${isLiveTelemetryConfigured() ? "bg-emerald-100 text-wind-healthy" : "bg-amber-100 text-wind-warning"}`}>
                                         {isLiveTelemetryConfigured() ? "LIVE" : "SIM"}
                                     </span>
                                 </div>
-                                <div className="mt-2 flex gap-1 rounded-lg border border-slate-700/70 bg-[#07182f] p-1">
+                                <div className="mt-2 flex gap-1 rounded-lg border border-border bg-secondary p-1">
                                     {(["overview", "risk", "actions"] as const).map((tab) => (
                                         <button
                                             key={tab}
                                             type="button"
                                             onClick={() => setMissionTab(tab)}
-                                            className={`mission-tab-btn flex-1 rounded px-2 py-1.5 text-xs font-medium capitalize ${missionTab === tab ? "bg-cyan-600 text-white" : "text-slate-300 hover:bg-slate-800/70"}`}
+                                            className={`mission-tab-btn flex-1 rounded px-2 py-1.5 text-xs font-medium capitalize ${missionTab === tab ? "bg-primary text-white" : "text-muted-foreground hover:bg-accent/70"}`}
                                         >
                                             {tab}
                                         </button>
@@ -4021,33 +4121,33 @@ function App() {
                                 {missionTab === "overview" && (
                                     <div className="mt-2 space-y-2">
                                         <div>
-                                            <p className="text-sm font-semibold text-slate-100">{selected.id}</p>
-                                            <p className="text-xs text-slate-400">{selected.siteName}</p>
-                                            <p className="text-xs" style={{ color: STATUS_COLORS[selected.status] }}>
+                                            <p className="text-sm font-semibold text-foreground">{selected.id}</p>
+                                            <p className="text-xs text-muted-foreground">{selected.siteName}</p>
+                                            <p className="text-xs" style={{ color: STATUS_TEXT_COLORS[selected.status] }}>
                                                 {selected.status} · {selected.powerKw.toLocaleString()} kW · {selected.windMs} m/s
                                             </p>
                                         </div>
-                                        <Sparkline values={powerHistory} color={STATUS_COLORS[selected.status]} forecast={fc} />
+                                        <Sparkline values={powerHistory} color={STATUS_TEXT_COLORS[selected.status]} forecast={fc} />
                                         <div className="grid grid-cols-3 gap-2 text-[11px]">
-                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-slate-400">Fleet</p><p className="tile-value font-semibold text-cyan-100">{(fleetPower / 1000).toFixed(1)} MW</p></div>
-                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-slate-400">Capacity</p><p className="tile-value font-semibold text-emerald-200">{capacityFactor.toFixed(0)}%</p></div>
-                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-slate-400">Alarms</p><p className="tile-value font-semibold text-red-200">{alarms}</p></div>
+                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-muted-foreground">Fleet</p><p className="tile-value font-semibold text-primary">{(fleetPower / 1000).toFixed(1)} MW</p></div>
+                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-muted-foreground">Capacity</p><p className="tile-value font-semibold text-wind-healthy">{capacityFactor.toFixed(0)}%</p></div>
+                                            <div className="mission-mini-tile rounded px-2 py-1.5"><p className="tile-label text-muted-foreground">Alarms</p><p className="tile-value font-semibold text-wind-alarm">{alarms}</p></div>
                                         </div>
                                     </div>
                                 )}
 
                                 {missionTab === "risk" && (
                                     <div className="mt-2 space-y-2 text-xs">
-                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-slate-300">Unacknowledged alerts: <span className="font-semibold text-red-200">{unackedAlerts.length}</span></div>
-                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-slate-300">Watchlist leader: <span className="font-semibold text-amber-200">{anomalyWatch[0]?.t.id ?? "—"}</span></div>
-                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-slate-300">Top site output: <span className="font-semibold text-cyan-100">{siteSummaries[0]?.name ?? "—"}</span></div>
+                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-muted-foreground">Unacknowledged alerts: <span className="font-semibold text-wind-alarm">{unackedAlerts.length}</span></div>
+                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-muted-foreground">Watchlist leader: <span className="font-semibold text-wind-warning">{anomalyWatch[0]?.t.id ?? "—"}</span></div>
+                                        <div className="mission-mini-tile rounded px-2 py-1.5 text-muted-foreground">Top site output: <span className="font-semibold text-primary">{siteSummaries[0]?.name ?? "—"}</span></div>
                                         <div className="mission-mini-tile mission-story-tile rounded border border-cyan-500/30 px-2 py-1.5 text-[11px]">
-                                            <p className="uppercase tracking-wide text-cyan-300">Storyboard</p>
-                                            <p className="mt-1 text-slate-200">Cause probable: <span className="font-semibold text-cyan-100">{suggestedComponent}</span></p>
-                                            <p className="text-slate-300">ETA alarm: <span className="font-semibold text-amber-200">{selectedForecast.etaToAlarmTicks != null ? `~${selectedForecast.etaToAlarmTicks} ticks` : "unknown"}</span></p>
-                                            <p className="text-slate-300">Action: <span className="font-semibold text-emerald-200">{recommendedAction}</span></p>
+                                            <p className="uppercase tracking-wide text-primary">Storyboard</p>
+                                            <p className="mt-1 text-foreground">Cause probable: <span className="font-semibold text-primary">{suggestedComponent}</span></p>
+                                            <p className="text-muted-foreground">ETA alarm: <span className="font-semibold text-wind-warning">{selectedForecast.etaToAlarmTicks != null ? `~${selectedForecast.etaToAlarmTicks} ticks` : "unknown"}</span></p>
+                                            <p className="text-muted-foreground">Action: <span className="font-semibold text-wind-healthy">{recommendedAction}</span></p>
                                         </div>
-                                        <div className="h-1.5 rounded bg-slate-800">
+                                        <div className="h-1.5 rounded bg-accent">
                                             <div className="h-1.5 rounded bg-gradient-to-r from-cyan-400 to-emerald-300" style={{ width: `${Math.min(100, Math.max(0, capacityFactor))}%` }} />
                                         </div>
                                     </div>
@@ -4056,16 +4156,16 @@ function App() {
                                 {missionTab === "actions" && (
                                     <div className="mt-2 space-y-2 text-xs">
                                         <div className="mission-mini-tile rounded border border-cyan-500/25 px-2 py-1.5">
-                                            <p className="uppercase tracking-wide text-cyan-300">Challenge score</p>
+                                            <p className="uppercase tracking-wide text-primary">Challenge score</p>
                                             <div className="mt-1 flex items-center justify-between">
-                                                <span className="text-xl font-semibold text-slate-100">{missionChallenge.score}%</span>
+                                                <span className="text-xl font-semibold text-foreground">{missionChallenge.score}%</span>
                                                 <span
-                                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${missionChallenge.verdict === "ready" ? "bg-emerald-900/60 text-emerald-200" : missionChallenge.verdict === "watch" ? "bg-amber-900/60 text-amber-200" : "bg-rose-900/60 text-rose-200"}`}
+                                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${missionChallenge.verdict === "ready" ? "bg-emerald-100 text-wind-healthy" : missionChallenge.verdict === "watch" ? "bg-amber-100 text-wind-warning" : "bg-rose-100 text-wind-alarm"}`}
                                                 >
                                                     {missionChallenge.verdict.toUpperCase()}
                                                 </span>
                                             </div>
-                                            <div className="mt-1 h-1.5 rounded bg-slate-800">
+                                            <div className="mt-1 h-1.5 rounded bg-accent">
                                                 <div className="h-1.5 rounded bg-gradient-to-r from-cyan-400 to-emerald-300" style={{ width: `${missionChallenge.score}%` }} />
                                             </div>
                                         </div>
@@ -4078,15 +4178,15 @@ function App() {
                                         </div>
 
                                         <div className="grid grid-cols-2 gap-2">
-                                            <button type="button" onClick={() => void handleCopyJurySnapshot()} className="rounded border border-slate-700/70 bg-[#0a1830] px-2 py-1.5 text-[11px] text-slate-300 hover:border-cyan-500/60 hover:text-slate-100">Copy Snapshot</button>
-                                            <button type="button" onClick={handleDownloadMissionReport} className="rounded border border-slate-700/70 bg-[#0a1830] px-2 py-1.5 text-[11px] text-slate-300 hover:border-cyan-500/60 hover:text-slate-100">Export Report</button>
+                                            <button type="button" onClick={() => void handleCopyJurySnapshot()} className="rounded border border-border bg-secondary px-2 py-1.5 text-[11px] text-muted-foreground hover:border-cyan-500/60 hover:text-foreground">Copy Snapshot</button>
+                                            <button type="button" onClick={handleDownloadMissionReport} className="rounded border border-border bg-secondary px-2 py-1.5 text-[11px] text-muted-foreground hover:border-cyan-500/60 hover:text-foreground">Export Report</button>
                                         </div>
 
                                         {runHistory.length > 0 && (
-                                            <div className="rounded border border-slate-700/60 bg-[#07182f] p-2">
+                                            <div className="rounded border border-border bg-secondary p-2">
                                                 <div className="flex items-center justify-between">
-                                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-cyan-300/90">Run history</p>
-                                                    <button type="button" onClick={() => setRunHistory([])} className="text-[10px] text-slate-400 hover:text-slate-200">Clear</button>
+                                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-primary/90">Run history</p>
+                                                    <button type="button" onClick={() => setRunHistory([])} className="text-[10px] text-muted-foreground hover:text-foreground">Clear</button>
                                                 </div>
                                                 <ul className="mt-1 space-y-1">
                                                     {runHistory.slice(0, 5).map((r) => {
@@ -4096,13 +4196,13 @@ function App() {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => { setSelectedId(r.turbineId); setView("operations"); setWoMessage(`Replay ${r.turbineId}: ${r.component} · challenge ${r.challengeScore}% (${r.challengeVerdict}) · ${s.durationSec}s · ${r.stepCount} steps.`); }}
-                                                                    className="w-full rounded border border-slate-700/60 bg-[#0a1830] px-2 py-1 text-left text-[11px] hover:border-cyan-500 hover:bg-[#0d2140]"
+                                                                    className="w-full rounded border border-border bg-secondary px-2 py-1 text-left text-[11px] hover:border-cyan-500 hover:bg-accent"
                                                                 >
                                                                     <div className="flex items-center justify-between gap-2">
-                                                                        <span className="truncate font-medium text-slate-100">{s.turbineId}</span>
-                                                                        <span className={s.challengeVerdict === "ready" ? "text-emerald-300" : s.challengeVerdict === "watch" ? "text-amber-300" : "text-rose-300"}>{s.challengeScore}%</span>
+                                                                        <span className="truncate font-medium text-foreground">{s.turbineId}</span>
+                                                                        <span className={s.challengeVerdict === "ready" ? "text-wind-healthy" : s.challengeVerdict === "watch" ? "text-wind-warning" : "text-wind-alarm"}>{s.challengeScore}%</span>
                                                                     </div>
-                                                                    <div className="flex items-center justify-between text-[9px] text-slate-500">
+                                                                    <div className="flex items-center justify-between text-[9px] text-muted-foreground">
                                                                         <span>{new Date(s.at).toLocaleTimeString()}</span>
                                                                         <span>{s.component} · {s.durationSec}s</span>
                                                                     </div>
@@ -4117,7 +4217,7 @@ function App() {
                                 )}
                             </div>
 
-                            <div className="absolute bottom-3 left-3 hidden rounded-lg border border-slate-700/60 bg-[#06101fcc] px-3 py-1.5 text-xs text-slate-400 sm:block">
+                            <div className="absolute bottom-3 left-3 hidden rounded-lg border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground sm:block">
                                 Click any turbine to open its live detail popup · drag to pan · scroll or use ＋ / － to zoom.
                             </div>
                         </div>
@@ -4128,11 +4228,11 @@ function App() {
                             <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
                                 <div className="flex flex-col gap-3 xl:col-span-2">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <span className="text-xs uppercase tracking-wide text-slate-400">Inspecting</span>
+                                        <span className="text-xs uppercase tracking-wide text-muted-foreground">Inspecting</span>
                                         <select
                                             value={selectedId}
                                             onChange={(e) => setSelectedId(e.target.value)}
-                                            className="rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-sm"
+                                            className="rounded border border-border bg-card px-2 py-1 text-sm"
                                         >
                                             {turbines.map((t) => (
                                                 <option key={t.id} value={t.id}>{t.id} — {t.siteName}</option>
@@ -4141,70 +4241,70 @@ function App() {
                                         <button
                                             type="button"
                                             onClick={() => { const i = turbines.findIndex((t) => t.id === selectedId); setSelectedId(turbines[(i - 1 + turbines.length) % turbines.length].id); }}
-                                            className="rounded bg-slate-700/80 px-2 py-1 text-xs text-white hover:bg-slate-600"
+                                            className="rounded bg-primary px-2 py-1 text-xs text-white hover:bg-primary/90"
                                         >
                                             ‹ Prev
                                         </button>
                                         <button
                                             type="button"
                                             onClick={() => { const i = turbines.findIndex((t) => t.id === selectedId); setSelectedId(turbines[(i + 1) % turbines.length].id); }}
-                                            className="rounded bg-slate-700/80 px-2 py-1 text-xs text-white hover:bg-slate-600"
+                                            className="rounded bg-primary px-2 py-1 text-xs text-white hover:bg-primary/90"
                                         >
                                             Next ›
                                         </button>
                                         <span
                                             className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                                            style={{ backgroundColor: `${STATUS_COLORS[selected.status]}22`, color: STATUS_COLORS[selected.status] }}
+                                            style={{ backgroundColor: `${STATUS_COLORS[selected.status]}22`, color: STATUS_TEXT_COLORS[selected.status] }}
                                         >
                                             ● {selected.status.toUpperCase()}
                                         </span>
                                     </div>
 
-                                    <div className="relative h-[480px] overflow-hidden rounded-xl border border-slate-700/60 bg-[#051020]">
+                                    <div className="relative h-[480px] overflow-hidden rounded-xl border border-border bg-[#051020]">
                                         <SceneErrorBoundary label="Digital twin">
                                             <Suspense fallback={<div className="h-full w-full animate-pulse bg-[#051020]" />}>
                                                 <LazyTurbineTwinScene turbine={selected} paused={!live} focusPart={demoFocusPart} onPartFocusChange={setFocusedTwinPart} onDeviceFocusChange={setFocusedTwinDevice} deviceGraph={twinDeviceGraph} />
                                             </Suspense>
                                         </SceneErrorBoundary>
-                                        <div className="absolute left-3 top-3 rounded-lg border border-slate-700/60 bg-[#06101fcc] px-3 py-2 backdrop-blur">
+                                        <div className="absolute left-3 top-3 rounded-lg border border-border bg-card/95 px-3 py-2 backdrop-blur">
                                             <p className="text-sm font-semibold">{selected.id}</p>
-                                            <p className="text-xs text-slate-400">{selected.siteName} · {selected.latitude.toFixed(2)}, {selected.longitude.toFixed(2)}</p>
+                                            <p className="text-xs text-muted-foreground">{selected.siteName} · {selected.latitude.toFixed(2)}, {selected.longitude.toFixed(2)}</p>
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="space-y-3">
                                     <Panel title="Ontology entity">
-                                        <dl className="space-y-1 text-sm text-slate-300">
-                                            <div className="flex justify-between"><dt className="text-slate-400">Entity type</dt><dd className="text-cyan-200">WindTurbine</dd></div>
-                                            <div className="flex justify-between"><dt className="text-slate-400">Instance</dt><dd>{selected.id}</dd></div>
-                                            <div className="flex justify-between"><dt className="text-slate-400">belongsTo → WindSite</dt><dd>{selected.siteName}</dd></div>
-                                            <div className="flex justify-between"><dt className="text-slate-400">Country</dt><dd>{selectedSite?.country ?? "—"}</dd></div>
-                                            <div className="flex justify-between"><dt className="text-slate-400">Coordinates</dt><dd>{selected.latitude.toFixed(3)}, {selected.longitude.toFixed(3)}</dd></div>
-                                            <div className="flex justify-between"><dt className="text-slate-400">Rated capacity</dt><dd>{selectedSite ? `${selectedSite.capacityMw} MW` : "—"}</dd></div>
+                                        <dl className="space-y-1 text-sm text-muted-foreground">
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">Entity type</dt><dd className="text-primary">WindTurbine</dd></div>
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">Instance</dt><dd>{selected.id}</dd></div>
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">belongsTo → WindSite</dt><dd>{selected.siteName}</dd></div>
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">Country</dt><dd>{selectedSite?.country ?? "—"}</dd></div>
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">Coordinates</dt><dd>{selected.latitude.toFixed(3)}, {selected.longitude.toFixed(3)}</dd></div>
+                                            <div className="flex justify-between"><dt className="text-muted-foreground">Rated capacity</dt><dd>{selectedSite ? `${selectedSite.capacityMw} MW` : "—"}</dd></div>
                                         </dl>
                                     </Panel>
 
                                     <Panel title="Selected component graph">
                                         {!focusedTwinPart || !twinPartLayer ? (
-                                            <p className="text-xs text-slate-400">Click a component in the 3D twin to expand its child devices.</p>
+                                            <p className="text-xs text-muted-foreground">Click a component in the 3D twin to expand its child devices.</p>
                                         ) : (
-                                            <div className="space-y-3 text-sm text-slate-300">
+                                            <div className="space-y-3 text-sm text-muted-foreground">
                                                 <div className="flex items-center justify-between">
-                                                    <span className="font-medium text-slate-200">{twinPartLayer.title}</span>
-                                                    <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ backgroundColor: `${STATUS_COLORS[twinPartLayer.status]}22`, color: STATUS_COLORS[twinPartLayer.status] }}>
+                                                    <span className="font-medium text-foreground">{twinPartLayer.title}</span>
+                                                    <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ backgroundColor: `${STATUS_COLORS[twinPartLayer.status]}22`, color: STATUS_TEXT_COLORS[twinPartLayer.status] }}>
                                                         {twinPartLayer.status.toUpperCase()}
                                                     </span>
                                                 </div>
 
-                                                <div className="rounded border border-slate-700/60 bg-[#0a1830] p-2 text-xs">
-                                                    <div className="flex justify-between gap-2"><span className="text-slate-400">Ontology property</span><span className="text-cyan-200">{twinPartLayer.property}</span></div>
-                                                    <div className="mt-1 flex justify-between gap-2"><span className="text-slate-400">Current value</span><span style={{ color: STATUS_COLORS[twinPartLayer.status] }}>{twinPartLayer.value}</span></div>
+                                                <div className="rounded border border-border bg-secondary p-2 text-xs">
+                                                    <div className="flex justify-between gap-2"><span className="text-muted-foreground">Ontology property</span><span className="text-primary">{twinPartLayer.property}</span></div>
+                                                    <div className="mt-1 flex justify-between gap-2"><span className="text-muted-foreground">Current value</span><span style={{ color: STATUS_TEXT_COLORS[twinPartLayer.status] }}>{twinPartLayer.value}</span></div>
                                                 </div>
-                                                <p className="text-xs text-slate-400">{twinPartLayer.note}</p>
+                                                <p className="text-xs text-muted-foreground">{twinPartLayer.note}</p>
 
-                                                <div className="rounded border border-slate-700/60 bg-[#071526] p-2">
-                                                    <p className="mb-2 text-[11px] uppercase tracking-wide text-slate-400">Child devices</p>
+                                                <div className="rounded border border-border bg-muted p-2">
+                                                    <p className="mb-2 text-[11px] uppercase tracking-wide text-muted-foreground">Child devices</p>
                                                     <div className="flex flex-wrap gap-2">
                                                         {twinDeviceDefinitions.map((device) => {
                                                             const selectedDevice = focusedTwinDevice === device.key;
@@ -4214,13 +4314,13 @@ function App() {
                                                                     key={device.key}
                                                                     type="button"
                                                                     onClick={() => setFocusedTwinDevice(device.key)}
-                                                                    className={`rounded border px-2 py-1 text-left text-xs transition ${selectedDevice ? "border-cyan-400 bg-cyan-500/15 text-cyan-100" : "border-slate-700 bg-[#0a1830] text-slate-300 hover:border-slate-500"}`}
+                                                                    className={`rounded border px-2 py-1 text-left text-xs transition ${selectedDevice ? "border-cyan-400 bg-cyan-500/15 text-primary" : "border-border bg-secondary text-muted-foreground hover:border-slate-500"}`}
                                                                 >
                                                                     <div className="flex items-center gap-1.5">
                                                                         <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: STATUS_COLORS[status] }} />
                                                                         <span className="font-medium">{device.label}</span>
                                                                     </div>
-                                                                    <div className="mt-0.5 text-[11px] text-slate-400">{device.property}</div>
+                                                                    <div className="mt-0.5 text-[11px] text-muted-foreground">{device.property}</div>
                                                                 </button>
                                                             );
                                                         })}
@@ -4228,19 +4328,19 @@ function App() {
                                                 </div>
 
                                                 {twinDeviceLayer ? (
-                                                    <div className="rounded border border-slate-700/60 bg-[#0a1830] p-2 text-xs">
+                                                    <div className="rounded border border-border bg-secondary p-2 text-xs">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <span className="font-medium text-slate-200">{twinDeviceLayer.label}</span>
-                                                            <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: `${STATUS_COLORS[twinDeviceLayer.status]}22`, color: STATUS_COLORS[twinDeviceLayer.status] }}>
+                                                            <span className="font-medium text-foreground">{twinDeviceLayer.label}</span>
+                                                            <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: `${STATUS_COLORS[twinDeviceLayer.status]}22`, color: STATUS_TEXT_COLORS[twinDeviceLayer.status] }}>
                                                                 {twinDeviceLayer.status.toUpperCase()}
                                                             </span>
                                                         </div>
-                                                        <div className="mt-2 flex justify-between gap-2"><span className="text-slate-400">Property</span><span className="text-cyan-200">{twinDeviceLayer.property}</span></div>
-                                                        <div className="mt-1 flex justify-between gap-2"><span className="text-slate-400">Value</span><span style={{ color: STATUS_COLORS[twinDeviceLayer.status] }}>{twinDeviceLayer.value} {twinDeviceLayer.unit}</span></div>
-                                                        <p className="mt-2 text-slate-400">{twinDeviceLayer.note}</p>
+                                                        <div className="mt-2 flex justify-between gap-2"><span className="text-muted-foreground">Property</span><span className="text-primary">{twinDeviceLayer.property}</span></div>
+                                                        <div className="mt-1 flex justify-between gap-2"><span className="text-muted-foreground">Value</span><span style={{ color: STATUS_TEXT_COLORS[twinDeviceLayer.status] }}>{twinDeviceLayer.value} {twinDeviceLayer.unit}</span></div>
+                                                        <p className="mt-2 text-muted-foreground">{twinDeviceLayer.note}</p>
                                                     </div>
                                                 ) : (
-                                                    <p className="text-xs text-slate-500">Click a child device above or in the twin scene for a second-level graph focus.</p>
+                                                    <p className="text-xs text-muted-foreground">Click a child device above or in the twin scene for a second-level graph focus.</p>
                                                 )}
                                             </div>
                                         )}
@@ -4249,66 +4349,66 @@ function App() {
                                     <Panel
                                         title="Twin graph admin"
                                         action={
-                                            <span className="text-[10px] text-slate-500">
+                                            <span className="text-[10px] text-muted-foreground">
                                                 {deviceSaveBusy ? "saving…" : "backend editor"}
                                             </span>
                                         }
                                     >
                                         {!focusedTwinDevice || !deviceDraft ? (
-                                            <p className="text-xs text-slate-400">Select a child device to edit graph metadata.</p>
+                                            <p className="text-xs text-muted-foreground">Select a child device to edit graph metadata.</p>
                                         ) : (
                                             <div className="space-y-2 text-xs">
                                                 <div className="grid grid-cols-2 gap-2">
                                                     <label className="space-y-1">
-                                                        <span className="text-slate-400">Label</span>
-                                                        <input value={deviceDraft.label} onChange={(e) => handleTwinDraftChange({ label: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                        <span className="text-muted-foreground">Label</span>
+                                                        <input value={deviceDraft.label} onChange={(e) => handleTwinDraftChange({ label: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                     </label>
                                                     <label className="space-y-1">
-                                                        <span className="text-slate-400">Property</span>
-                                                        <input value={deviceDraft.property} onChange={(e) => handleTwinDraftChange({ property: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                        <span className="text-muted-foreground">Property</span>
+                                                        <input value={deviceDraft.property} onChange={(e) => handleTwinDraftChange({ property: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                     </label>
                                                 </div>
                                                 <div className="flex flex-wrap gap-2">
-                                                    <button type="button" onClick={() => void handleTwinDraftSave()} disabled={deviceSaveBusy || !deviceDraftDirty} className="rounded bg-cyan-600 px-3 py-1 font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">Save</button>
-                                                    <button type="button" onClick={handleTwinDraftReset} disabled={deviceSaveBusy || !deviceDraftDirty} className="rounded bg-slate-700 px-3 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Reset</button>
+                                                    <button type="button" onClick={() => void handleTwinDraftSave()} disabled={deviceSaveBusy || !deviceDraftDirty} className="rounded bg-primary px-3 py-1 font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">Save</button>
+                                                    <button type="button" onClick={handleTwinDraftReset} disabled={deviceSaveBusy || !deviceDraftDirty} className="rounded bg-primary px-3 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Reset</button>
                                                 </div>
-                                                {deviceSaveMessage && <p className="text-[11px] text-cyan-200">{deviceSaveMessage}</p>}
+                                                {deviceSaveMessage && <p className="text-[11px] text-primary">{deviceSaveMessage}</p>}
                                                 <details className="wow-disclosure">
                                                     <summary>Advanced metadata</summary>
                                                     <div className="wow-disclosure-body space-y-2">
                                                         <div className="grid grid-cols-3 gap-2">
                                                             <label className="space-y-1">
-                                                                <span className="text-slate-400">Unit</span>
-                                                                <input value={deviceDraft.unit} onChange={(e) => handleTwinDraftChange({ unit: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <span className="text-muted-foreground">Unit</span>
+                                                                <input value={deviceDraft.unit} onChange={(e) => handleTwinDraftChange({ unit: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                             <label className="space-y-1">
-                                                                <span className="text-slate-400">Zoom</span>
-                                                                <input value={deviceDraft.zoom} onChange={(e) => handleTwinDraftChange({ zoom: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <span className="text-muted-foreground">Zoom</span>
+                                                                <input value={deviceDraft.zoom} onChange={(e) => handleTwinDraftChange({ zoom: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                             <label className="space-y-1">
-                                                                <span className="text-slate-400">Sort</span>
-                                                                <input value={deviceDraft.sortOrder} onChange={(e) => handleTwinDraftChange({ sortOrder: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <span className="text-muted-foreground">Sort</span>
+                                                                <input value={deviceDraft.sortOrder} onChange={(e) => handleTwinDraftChange({ sortOrder: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                         </div>
                                                         <label className="space-y-1">
-                                                            <span className="text-slate-400">Anchor (x,y,z)</span>
-                                                            <input value={deviceDraft.anchor} onChange={(e) => handleTwinDraftChange({ anchor: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                            <span className="text-muted-foreground">Anchor (x,y,z)</span>
+                                                            <input value={deviceDraft.anchor} onChange={(e) => handleTwinDraftChange({ anchor: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                         </label>
                                                         <label className="space-y-1">
-                                                            <span className="text-slate-400">LookAt (x,y,z)</span>
-                                                            <input value={deviceDraft.lookAt} onChange={(e) => handleTwinDraftChange({ lookAt: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                            <span className="text-muted-foreground">LookAt (x,y,z)</span>
+                                                            <input value={deviceDraft.lookAt} onChange={(e) => handleTwinDraftChange({ lookAt: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                         </label>
                                                         <label className="space-y-1">
-                                                            <span className="text-slate-400">Offset (x,y,z)</span>
-                                                            <input value={deviceDraft.offset} onChange={(e) => handleTwinDraftChange({ offset: e.target.value })} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                            <span className="text-muted-foreground">Offset (x,y,z)</span>
+                                                            <input value={deviceDraft.offset} onChange={(e) => handleTwinDraftChange({ offset: e.target.value })} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                         </label>
                                                         <label className="space-y-1">
-                                                            <span className="text-slate-400">Note</span>
-                                                            <textarea value={deviceDraft.note} onChange={(e) => handleTwinDraftChange({ note: e.target.value })} rows={2} className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                            <span className="text-muted-foreground">Note</span>
+                                                            <textarea value={deviceDraft.note} onChange={(e) => handleTwinDraftChange({ note: e.target.value })} rows={2} className="w-full rounded border border-border bg-card px-2 py-1 text-foreground" />
                                                         </label>
                                                         <div className="flex flex-wrap gap-2 pt-1">
-                                                            <button type="button" onClick={() => void handleTwinAddSibling()} disabled={deviceSaveBusy} className="rounded bg-slate-700 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Add sibling</button>
-                                                            <button type="button" onClick={() => void handleTwinDeleteDevice()} disabled={deviceSaveBusy} className="rounded bg-red-700 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Delete</button>
+                                                            <button type="button" onClick={() => void handleTwinAddSibling()} disabled={deviceSaveBusy} className="rounded bg-primary px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Add sibling</button>
+                                                            <button type="button" onClick={() => void handleTwinDeleteDevice()} disabled={deviceSaveBusy} className="rounded bg-wind-alarm px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-50">Delete</button>
                                                         </div>
                                                     </div>
                                                 </details>
@@ -4318,16 +4418,16 @@ function App() {
 
                                     <Panel title="Live signals (timeseries)">
                                         <div className="mb-2">
-                                            <p className="text-xs text-slate-400">Active power</p>
-                                            <Sparkline values={powerHistory} color={STATUS_COLORS[selected.status]} />
-                                            <p className="mt-0.5 text-right text-xs text-cyan-200">{selected.powerKw.toLocaleString()} kW</p>
+                                            <p className="text-xs text-muted-foreground">Active power</p>
+                                            <Sparkline values={powerHistory} color={STATUS_TEXT_COLORS[selected.status]} />
+                                            <p className="mt-0.5 text-right text-xs text-primary">{selected.powerKw.toLocaleString()} kW</p>
                                         </div>
                                         <div className="space-y-2">
                                             <Meter label="Wind speed" value={selected.windMs} unit="m/s" max={25} warn={SIGNAL_METADATA.wind.warn} alarm={SIGNAL_METADATA.wind.alarm} property={SIGNAL_METADATA.wind.ontologyProperty} />
                                             <Meter label="Nacelle temp" value={selected.nacelleTempC} unit="°C" max={95} warn={SIGNAL_METADATA.temp.warn} alarm={SIGNAL_METADATA.temp.alarm} property={SIGNAL_METADATA.temp.ontologyProperty} />
                                             <Meter label="Vibration" value={selected.vibrationMmS} unit="mm/s" max={10} warn={SIGNAL_METADATA.vibration.warn} alarm={SIGNAL_METADATA.vibration.alarm} property={SIGNAL_METADATA.vibration.ontologyProperty} />
                                         </div>
-                                        <p className="mt-2 text-[10px] leading-tight text-slate-500">
+                                        <p className="mt-2 text-[10px] leading-tight text-muted-foreground">
                                             Bands sourced from the ontology Sensor thresholds{thresholdsPublished != null ? ` · published to Fabric (${thresholdsPublished})` : ""}. Hover a meter for its property &amp; limits.
                                         </p>
                                     </Panel>
@@ -4335,26 +4435,26 @@ function App() {
                                     <Panel
                                         title="Related dispatch notes"
                                         action={
-                                            <button type="button" onClick={loadNotes} className="text-xs text-emerald-300 hover:text-emerald-100" title="Refresh from backend">
+                                            <button type="button" onClick={loadNotes} className="text-xs text-wind-healthy hover:text-wind-healthy" title="Refresh from backend">
                                                 {notesLoading ? "…" : "↻"}
                                             </button>
                                         }
                                     >
                                         {relatedNotes.length === 0 ? (
-                                            <p className="text-xs text-slate-400">No notes linked to this turbine yet.</p>
+                                            <p className="text-xs text-muted-foreground">No notes linked to this turbine yet.</p>
                                         ) : (
                                             <ul className="space-y-1 text-xs">
                                                 {relatedNotes.map((n) => (
-                                                    <li key={n.id ?? `${n.turbineId}-${n.createdAt}`} className="rounded bg-[#0b2a20aa] px-2 py-1">
-                                                        <span style={{ color: STATUS_COLORS[n.status as TurbineStatus] ?? "#94a3b8" }}>
+                                                    <li key={n.id ?? `${n.turbineId}-${n.createdAt}`} className="rounded bg-secondary px-2 py-1">
+                                                        <span style={{ color: STATUS_TEXT_COLORS[n.status as TurbineStatus] ?? "var(--wind-muted)" }}>
                                                             {n.status} · {n.powerKw.toLocaleString()} kW
                                                         </span>
-                                                        {n.note && <p className="mt-0.5 truncate text-[11px] text-slate-400" title={n.note}>{n.note}</p>}
+                                                        {n.note && <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={n.note}>{n.note}</p>}
                                                     </li>
                                                 ))}
                                             </ul>
                                         )}
-                                        <button type="button" onClick={() => setView("operations")} className="mt-2 w-full rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500">Dispatch / writeback →</button>
+                                        <button type="button" onClick={() => setView("operations")} className="mt-2 w-full rounded bg-wind-healthy px-3 py-1.5 text-xs font-medium text-white hover:bg-wind-healthy/90">Dispatch / writeback →</button>
                                     </Panel>
                                 </div>
                             </div>
@@ -4367,66 +4467,66 @@ function App() {
                                 <Panel
                                     title={`Active alarms & warnings (${unackedAlerts.length}/${activeAlerts.length})`}
                                     action={
-                                        <button type="button" onClick={() => setShowAcked((v) => !v)} className="text-xs text-cyan-300 hover:text-cyan-100">
+                                        <button type="button" onClick={() => setShowAcked((v) => !v)} className="text-xs text-primary hover:text-primary">
                                             {showAcked ? "Hide acknowledged" : "Show acknowledged"}
                                         </button>
                                     }
                                 >
                                     {(showAcked ? activeAlerts : unackedAlerts).length === 0 ? (
-                                        <p className="text-xs text-slate-400">No active alerts to show.</p>
+                                        <p className="text-xs text-muted-foreground">No active alerts to show.</p>
                                     ) : (
                                         <ul className="space-y-2">
                                             {(showAcked ? activeAlerts : unackedAlerts).map((t) => (
-                                                <li key={t.id} className="rounded-md border border-slate-700/60 bg-[#0b1d38aa] px-3 py-2">
+                                                <li key={t.id} className="rounded-md border border-border bg-secondary px-3 py-2">
                                                     <div className="flex items-center justify-between">
                                                         <div>
-                                                            <span className="font-medium text-slate-100">{t.id}</span>
-                                                            <span className="ml-2 text-xs text-slate-400">{t.siteName}</span>
+                                                            <span className="font-medium text-foreground">{t.id}</span>
+                                                            <span className="ml-2 text-xs text-muted-foreground">{t.siteName}</span>
                                                         </div>
                                                         <span
                                                             className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                                                            style={{ backgroundColor: `${STATUS_COLORS[t.status]}22`, color: STATUS_COLORS[t.status] }}
+                                                            style={{ backgroundColor: `${STATUS_COLORS[t.status]}22`, color: STATUS_TEXT_COLORS[t.status] }}
                                                         >
                                                             {t.status.toUpperCase()}
                                                         </span>
                                                     </div>
-                                                    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-400">
-                                                        <span>Temp <span style={{ color: signalColor("temp", t.nacelleTempC) }}>{t.nacelleTempC} C</span></span>
-                                                        <span>Vib <span style={{ color: signalColor("vibration", t.vibrationMmS) }}>{t.vibrationMmS} mm/s</span></span>
+                                                    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
+                                                        <span>Temp <span style={{ color: STATUS_TEXT_COLORS[signalState("temp", t.nacelleTempC)] }}>{t.nacelleTempC} C</span></span>
+                                                        <span>Vib <span style={{ color: STATUS_TEXT_COLORS[signalState("vibration", t.vibrationMmS)] }}>{t.vibrationMmS} mm/s</span></span>
                                                         <span>Power {t.powerKw.toLocaleString()} kW</span>
                                                     </div>
                                                     <div className="mt-2 flex gap-2">
-                                                        <button type="button" onClick={() => { setSelectedId(t.id); setView("twin"); }} className="rounded bg-slate-700/80 px-2 py-1 text-xs text-white hover:bg-slate-600">Inspect</button>
+                                                        <button type="button" onClick={() => { setSelectedId(t.id); setView("twin"); }} className="rounded bg-primary px-2 py-1 text-xs text-white hover:bg-primary/90">Inspect</button>
                                                         {ackLog[t.id] ? (
-                                                            <span className="rounded bg-emerald-900/60 px-2 py-1 text-xs text-emerald-300">✓ Ack {new Date(ackLog[t.id].at).toLocaleTimeString()} · {ackLog[t.id].by}</span>
+                                                            <span className="rounded bg-emerald-100 px-2 py-1 text-xs text-wind-healthy">✓ Ack {new Date(ackLog[t.id].at).toLocaleTimeString()} · {ackLog[t.id].by}</span>
                                                         ) : (
-                                                            <button type="button" onClick={() => void acknowledgeAlert(t)} disabled={!canWriteback} className="rounded bg-emerald-600 px-2 py-1 text-xs text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50">{canWriteback ? "Acknowledge" : "Operator only"}</button>
+                                                            <button type="button" onClick={() => void acknowledgeAlert(t)} disabled={!canWriteback} className="rounded bg-wind-healthy px-2 py-1 text-xs text-white hover:bg-wind-healthy/90 disabled:cursor-not-allowed disabled:opacity-50">{canWriteback ? "Acknowledge" : "Operator only"}</button>
                                                         )}
                                                     </div>
                                                 </li>
                                             ))}
                                         </ul>
                                     )}
-                                    {ackMessage && <p className="mt-2 text-xs text-emerald-300">{ackMessage}</p>}
-                                    <p className="mt-2 text-[11px] text-slate-500">Auto-logged {autoLogCount} alarm onset{autoLogCount === 1 ? "" : "s"} to dispatch notes this session.{isTeamsAlertConfigured() ? " · Teams alerts on" : ""}</p>
+                                    {ackMessage && <p className="mt-2 text-xs text-wind-healthy">{ackMessage}</p>}
+                                    <p className="mt-2 text-[11px] text-muted-foreground">Auto-logged {autoLogCount} alarm onset{autoLogCount === 1 ? "" : "s"} to dispatch notes this session.{isTeamsAlertConfigured() ? " · Teams alerts on" : ""}</p>
                                 </Panel>
 
                                 <Panel title="Anomaly watch (predictive)">
-                                    <p className="mb-2 text-[11px] text-slate-400">Turbines trending toward thresholds, ranked by anomaly score with a slope-based escalation trend and ETA to alarm.</p>
+                                    <p className="mb-2 text-[11px] text-muted-foreground">Turbines trending toward thresholds, ranked by anomaly score with a slope-based escalation trend and ETA to alarm.</p>
                                     <ul className="space-y-2">
                                         {anomalyWatch.map((a) => (
                                             <li key={a.t.id}>
                                                 <div className="flex justify-between text-xs">
-                                                    <button type="button" onClick={() => { setSelectedId(a.t.id); setView("twin"); }} className="text-slate-200 hover:text-cyan-200">{a.t.id} · {a.t.siteName}</button>
+                                                    <button type="button" onClick={() => { setSelectedId(a.t.id); setView("twin"); }} className="text-foreground hover:text-primary">{a.t.id} · {a.t.siteName}</button>
                                                     <span className="flex items-center gap-2">
-                                                        <span className={a.forecast.direction === "rising" ? "text-amber-300" : a.forecast.direction === "falling" ? "text-emerald-300" : "text-slate-500"}>
+                                                        <span className={a.forecast.direction === "rising" ? "text-wind-warning" : a.forecast.direction === "falling" ? "text-wind-healthy" : "text-muted-foreground"}>
                                                             {a.forecast.direction === "rising" ? "↑" : a.forecast.direction === "falling" ? "↓" : "→"}
                                                             {a.forecast.etaToAlarmTicks != null && ` ~${a.forecast.etaToAlarmTicks}t`}
                                                         </span>
-                                                        <span className="text-slate-300">{Math.round(a.score * 100)}%</span>
+                                                        <span className="text-muted-foreground">{Math.round(a.score * 100)}%</span>
                                                     </span>
                                                 </div>
-                                                <div className="mt-1 h-2 rounded bg-slate-800">
+                                                <div className="mt-1 h-2 rounded bg-accent">
                                                     <div
                                                         className="h-2 rounded"
                                                         style={{ width: `${a.score * 100}%`, background: a.score > 0.75 ? STATUS_COLORS.alarm : a.score > 0.5 ? STATUS_COLORS.warning : STATUS_COLORS.healthy }}
@@ -4443,28 +4543,28 @@ function App() {
                     {view === "graph" && (
                         <div className="h-full overflow-hidden p-4">
                             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-xs uppercase tracking-wide text-slate-400">Ontology relationships · Fleet → Site → Turbine → Signal</p>
+                                <p className="text-xs uppercase tracking-wide text-muted-foreground">Ontology relationships · Fleet → Site → Turbine → Signal</p>
                                 <div className="flex items-center gap-2 text-xs">
-                                    <div className="flex overflow-hidden rounded border border-slate-700">
+                                    <div className="flex overflow-hidden rounded border border-border">
                                         {(["all", "healthy", "warning", "alarm"] as StatusFilter[]).map((s) => (
-                                            <button key={s} type="button" onClick={() => setGraphFilter(s)} className={`px-2 py-1 capitalize ${graphFilter === s ? "bg-cyan-600 text-white" : "bg-[#08142a] text-slate-300"}`}>{s}</button>
+                                            <button key={s} type="button" onClick={() => setGraphFilter(s)} className={`px-2 py-1 capitalize ${graphFilter === s ? "bg-primary text-white" : "bg-card text-muted-foreground"}`}>{s}</button>
                                         ))}
                                     </div>
-                                    <button type="button" onClick={() => setGraphNonce((n) => n + 1)} className="rounded bg-slate-700/80 px-2 py-1 text-white hover:bg-slate-600">Reset view</button>
+                                    <button type="button" onClick={() => setGraphNonce((n) => n + 1)} className="rounded bg-primary px-2 py-1 text-white hover:bg-primary/90">Reset view</button>
                                 </div>
                             </div>
-                            <div className="relative h-[calc(100%-2rem)] rounded-xl border border-slate-700/60 bg-[#051020]">
+                            <div className="relative h-[calc(100%-2rem)] rounded-xl border border-border bg-card">
                                 <RelationshipGraph key={graphNonce} turbines={turbines} sites={sites} selectedId={selected.id} statusFilter={graphFilter} onSelect={(id) => setSelectedId(id)} />
-                                <div className="pointer-events-none absolute right-3 top-2 rounded-md border border-slate-700/60 bg-[#08142acc] px-2.5 py-2 text-[11px] text-slate-300 backdrop-blur-sm">
-                                    <p className="mb-1 font-medium text-slate-400">Node types</p>
-                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-[#6ee7ff] bg-[#0e2a4d]" /> Fleet</div>
-                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-slate-400 bg-[#0b2747]" /> Site</div>
-                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full bg-[#58d68d]" /> Turbine</div>
+                                <div className="pointer-events-none absolute right-3 top-2 rounded-md border border-border bg-card/95 px-2.5 py-2 text-[11px] text-muted-foreground backdrop-blur-sm">
+                                    <p className="mb-1 font-medium text-muted-foreground">Node types</p>
+                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-input bg-primary" /> Fleet</div>
+                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-primary bg-secondary" /> Site</div>
+                                    <div className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-full bg-wind-healthy" /> Turbine</div>
                                     <div className="mt-1 flex items-center gap-1.5"><span className="inline-block h-0 w-3 border-t border-dashed border-slate-400" /> Signal (emits)</div>
-                                    <p className="mt-1.5 text-slate-500">healthy · <span className="text-[#ffd166]">warn</span> · <span className="text-[#ef476f]">alarm</span></p>
-                                    <p className="mt-1 max-w-[160px] text-[10px] leading-tight text-slate-500">Bands from ontology Sensor thresholds — hover a signal for its property &amp; limits.</p>
+                                    <p className="mt-1.5 text-muted-foreground">healthy · <span className="text-wind-warning">warn</span> · <span className="text-wind-alarm">alarm</span></p>
+                                    <p className="mt-1 max-w-[160px] text-[10px] leading-tight text-muted-foreground">Bands from ontology Sensor thresholds — hover a signal for its property &amp; limits.</p>
                                 </div>
-                                <div className="pointer-events-none absolute bottom-2 left-3 text-[11px] text-slate-500">Scroll to zoom · drag to pan · click a turbine to drill into its signals</div>
+                                <div className="pointer-events-none absolute bottom-2 left-3 text-[11px] text-muted-foreground">Scroll to zoom · drag to pan · click a turbine to drill into its signals</div>
                             </div>
                         </div>
                     )}
@@ -4474,9 +4574,9 @@ function App() {
                             <div className="mb-3">{toolbar}</div>
                             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                                 <MetricCard label="Fleet output" value={`${(fleetPower / 1000).toFixed(2)} MW`} sub={`${visibleTurbines.length} turbines online`} />
-                                <MetricCard label="Capacity factor" value={`${capacityFactor.toFixed(0)}%`} sub={`of ${fleetRatedMw.toFixed(0)} MW rated`} accent="text-emerald-300" />
+                                <MetricCard label="Capacity factor" value={`${capacityFactor.toFixed(0)}%`} sub={`of ${fleetRatedMw.toFixed(0)} MW rated`} accent="text-wind-healthy" />
                                 <MetricCard label="Avg wind" value={`${avgWind.toFixed(1)} m/s`} sub="across visible fleet" />
-                                <MetricCard label="Avg nacelle temp" value={`${avgTemp.toFixed(1)} °C`} sub="thermal load" accent="text-amber-300" />
+                                <MetricCard label="Avg nacelle temp" value={`${avgTemp.toFixed(1)} °C`} sub="thermal load" accent="text-wind-warning" />
                             </div>
 
                             <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
@@ -4484,9 +4584,9 @@ function App() {
                                 <Panel title="Fleet health">
                                     <HealthBar healthy={healthy} warning={warnings} alarm={alarms} />
                                     <div className="mt-3 flex flex-wrap gap-4 text-xs">
-                                        <span style={{ color: STATUS_COLORS.healthy }}>● Healthy {healthy}</span>
-                                        <span style={{ color: STATUS_COLORS.warning }}>● Warning {warnings}</span>
-                                        <span style={{ color: STATUS_COLORS.alarm }}>● Alarm {alarms}</span>
+                                        <span style={{ color: STATUS_TEXT_COLORS.healthy }}>● Healthy {healthy}</span>
+                                        <span style={{ color: STATUS_TEXT_COLORS.warning }}>● Warning {warnings}</span>
+                                        <span style={{ color: STATUS_TEXT_COLORS.alarm }}>● Alarm {alarms}</span>
                                     </div>
                                 </Panel>
                                 <Panel title="Top performers"><BarList items={topBars} /></Panel>
@@ -4497,14 +4597,14 @@ function App() {
                                     title="Power curve · wind vs output"
                                     action={
                                         <div className="flex flex-wrap gap-3 text-[10px]">
-                                            <span style={{ color: STATUS_COLORS.healthy }}>● Healthy</span>
-                                            <span style={{ color: STATUS_COLORS.warning }}>● Warning</span>
-                                            <span style={{ color: STATUS_COLORS.alarm }}>● Alarm</span>
+                                            <span style={{ color: STATUS_TEXT_COLORS.healthy }}>● Healthy</span>
+                                            <span style={{ color: STATUS_TEXT_COLORS.warning }}>● Warning</span>
+                                            <span style={{ color: STATUS_TEXT_COLORS.alarm }}>● Alarm</span>
                                         </div>
                                     }
                                 >
                                     <ScatterPlot points={powerCurve} xLabel="Wind speed (m/s)" yLabel="Power (kW)" xMax={20} yMax={curvePowerMax} />
-                                    <p className="mt-1 text-[10px] leading-tight text-slate-500">
+                                    <p className="mt-1 text-[10px] leading-tight text-muted-foreground">
                                         Each dot is a visible turbine. Points hugging the upper-right convert wind to power efficiently; low-output dots at high wind are underperformers worth inspecting.
                                     </p>
                                 </Panel>
@@ -4524,15 +4624,15 @@ function App() {
                                             title={s.name}
                                             action={
                                                 <span className="flex gap-1.5 text-[10px]">
-                                                    {s.alarms > 0 && <span className="rounded-full bg-red-600/80 px-1.5 font-semibold text-white">{s.alarms} alarm</span>}
+                                                    {s.alarms > 0 && <span className="rounded-full bg-wind-alarm px-1.5 font-semibold text-white">{s.alarms} alarm</span>}
                                                     {s.warnings > 0 && <span className="rounded-full bg-amber-500/80 px-1.5 font-semibold text-black">{s.warnings} warn</span>}
                                                 </span>
                                             }
                                         >
                                             <div className="grid grid-cols-3 gap-2">
                                                 <MetricCard label="Output" value={`${(s.totalKw / 1000).toFixed(2)} MW`} sub={`${s.turbineCount} turbines`} />
-                                                <MetricCard label="Capacity" value={`${s.capacityFactor.toFixed(0)}%`} sub={`of ${s.ratedMw.toFixed(0)} MW`} accent="text-emerald-300" />
-                                                <MetricCard label="Avg wind" value={`${s.avgWindMs.toFixed(1)} m/s`} sub={`temp ${s.avgNacelleTempC.toFixed(0)}°C`} accent="text-amber-300" />
+                                                <MetricCard label="Capacity" value={`${s.capacityFactor.toFixed(0)}%`} sub={`of ${s.ratedMw.toFixed(0)} MW`} accent="text-wind-healthy" />
+                                                <MetricCard label="Avg wind" value={`${s.avgWindMs.toFixed(1)} m/s`} sub={`temp ${s.avgNacelleTempC.toFixed(0)}°C`} accent="text-wind-warning" />
                                             </div>
                                             <div className="mt-2">
                                                 <HealthBar healthy={s.healthy} warning={s.warnings} alarm={s.alarms} />
@@ -4540,16 +4640,16 @@ function App() {
                                             <ul className="mt-2 max-h-44 space-y-1 overflow-y-auto pr-1">
                                                 {local.map((t) => (
                                                     <li key={t.id}>
-                                                        <button type="button" onClick={() => { setSelectedId(t.id); setView("twin"); }} className="flex w-full items-center justify-between rounded bg-[#0a1830] px-2 py-1 text-left text-xs hover:bg-slate-800">
+                                                        <button type="button" onClick={() => { setSelectedId(t.id); setView("twin"); }} className="flex w-full items-center justify-between rounded bg-secondary px-2 py-1 text-left text-xs hover:bg-accent">
                                                             <span className="flex items-center gap-2">
                                                                 <span className="inline-block h-2 w-2 rounded-full" style={{ background: STATUS_COLORS[t.status] }} />
-                                                                <span className="text-slate-200">{t.id}</span>
+                                                                <span className="text-foreground">{t.id}</span>
                                                             </span>
-                                                            <span className="text-slate-400">{t.powerKw.toLocaleString()} kW · {t.windMs} m/s</span>
+                                                            <span className="text-muted-foreground">{t.powerKw.toLocaleString()} kW · {t.windMs} m/s</span>
                                                         </button>
                                                     </li>
                                                 ))}
-                                                {local.length === 0 && <li className="text-xs text-slate-500">No turbines at this site.</li>}
+                                                {local.length === 0 && <li className="text-xs text-muted-foreground">No turbines at this site.</li>}
                                             </ul>
                                         </Panel>
                                     );
@@ -4562,39 +4662,39 @@ function App() {
                         <div className="ops-wow h-full overflow-y-auto p-4">
                             <div className="mx-auto max-w-[1400px] space-y-4">
                                 {/* 1 — Hero strip: selected turbine at a glance */}
-                                <section className="ops-section ops-hero relative overflow-hidden rounded-2xl border border-cyan-500/25 bg-[#07142a] p-4 shadow-[0_20px_45px_rgba(4,20,40,0.45)]">
+                                <section className="ops-section ops-hero relative overflow-hidden rounded-2xl border border-cyan-500/25 bg-card p-4 shadow-[0_12px_30px_rgba(18,50,75,0.1)]">
                                     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_12%_-40%,rgba(6,182,212,0.30),transparent_55%),radial-gradient(circle_at_95%_140%,rgba(16,185,129,0.20),transparent_50%)]" />
                                     <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                                         <div className="min-w-0">
-                                            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Work Order Command</p>
+                                            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-primary">Work Order Command</p>
                                             <div className="mt-1 flex flex-wrap items-center gap-2.5">
-                                                <h2 className="text-2xl font-bold leading-tight text-white">{selected.id}</h2>
+                                                <h2 className="text-2xl font-bold leading-tight text-foreground">{selected.id}</h2>
                                                 <span
                                                     className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
-                                                    style={{ color: STATUS_COLORS[selected.status], borderColor: `${STATUS_COLORS[selected.status]}66`, backgroundColor: `${STATUS_COLORS[selected.status]}1a` }}
+                                                    style={{ color: STATUS_TEXT_COLORS[selected.status], borderColor: `${STATUS_COLORS[selected.status]}66`, backgroundColor: `${STATUS_COLORS[selected.status]}1a` }}
                                                 >
                                                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: STATUS_COLORS[selected.status] }} />
                                                     {selected.status}
                                                 </span>
                                             </div>
-                                            <p className="mt-0.5 text-sm text-slate-400">{selected.siteName}</p>
+                                            <p className="mt-0.5 text-sm text-muted-foreground">{selected.siteName}</p>
                                         </div>
                                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:min-w-[520px]">
-                                            <div className="ops-kpi rounded-xl border border-white/5 bg-[#0a1830]/70 px-3 py-2">
-                                                <p className="text-[10px] uppercase tracking-wide text-slate-400">Power</p>
-                                                <p className="text-lg font-semibold text-slate-100">{selected.powerKw.toLocaleString()}<span className="text-xs text-slate-400"> kW</span></p>
+                                            <div className="ops-kpi rounded-xl border border-border bg-secondary/70 px-3 py-2">
+                                                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Power</p>
+                                                <p className="text-lg font-semibold text-foreground">{selected.powerKw.toLocaleString()}<span className="text-xs text-muted-foreground"> kW</span></p>
                                             </div>
-                                            <div className="ops-kpi rounded-xl border border-white/5 bg-[#0a1830]/70 px-3 py-2">
-                                                <p className="text-[10px] uppercase tracking-wide text-slate-400">Wind</p>
-                                                <p className="text-lg font-semibold text-slate-100">{selected.windMs}<span className="text-xs text-slate-400"> m/s</span></p>
+                                            <div className="ops-kpi rounded-xl border border-border bg-secondary/70 px-3 py-2">
+                                                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Wind</p>
+                                                <p className="text-lg font-semibold text-foreground">{selected.windMs}<span className="text-xs text-muted-foreground"> m/s</span></p>
                                             </div>
-                                            <div className="ops-kpi rounded-xl border border-white/5 bg-[#0a1830]/70 px-3 py-2">
-                                                <p className="text-[10px] uppercase tracking-wide text-slate-400">Nacelle</p>
-                                                <p className="text-lg font-semibold text-slate-100">{selected.nacelleTempC}<span className="text-xs text-slate-400"> °C</span></p>
+                                            <div className="ops-kpi rounded-xl border border-border bg-secondary/70 px-3 py-2">
+                                                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Nacelle</p>
+                                                <p className="text-lg font-semibold text-foreground">{selected.nacelleTempC}<span className="text-xs text-muted-foreground"> °C</span></p>
                                             </div>
-                                            <div className="ops-kpi rounded-xl border border-white/5 bg-[#0a1830]/70 px-3 py-2">
-                                                <p className="text-[10px] uppercase tracking-wide text-slate-400">Vibration</p>
-                                                <p className="text-lg font-semibold text-slate-100">{selected.vibrationMmS}<span className="text-xs text-slate-400"> mm/s</span></p>
+                                            <div className="ops-kpi rounded-xl border border-border bg-secondary/70 px-3 py-2">
+                                                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Vibration</p>
+                                                <p className="text-lg font-semibold text-foreground">{selected.vibrationMmS}<span className="text-xs text-muted-foreground"> mm/s</span></p>
                                             </div>
                                         </div>
                                     </div>
@@ -4603,25 +4703,25 @@ function App() {
                                 {/* 2 — Workers timetable (primary) + live analytics / SLA sidebar */}
                                 <div className="ops-section grid grid-cols-1 gap-4 lg:grid-cols-3">
                                 {/* Workers timetable — primary scheduling board (moved up as the first major section under the hero) */}
-                                <section className="ops-section ops-timetable relative overflow-hidden rounded-2xl border border-cyan-500/25 bg-[#07142a] p-4 shadow-[0_20px_45px_rgba(4,20,40,0.45)] lg:col-span-2">
+                                <section className="ops-section ops-timetable relative overflow-hidden rounded-2xl border border-cyan-500/25 bg-card p-4 shadow-[0_12px_30px_rgba(18,50,75,0.1)] lg:col-span-2">
                                     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_88%_-30%,rgba(6,182,212,0.18),transparent_55%),radial-gradient(circle_at_5%_130%,rgba(16,185,129,0.12),transparent_50%)]" />
                                     <div className="relative">
                                         <div className="flex flex-wrap items-end justify-between gap-3">
                                             <div className="min-w-0">
-                                                <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-cyan-300">Workers timetable</p>
-                                                <h3 className="mt-1 text-lg font-bold text-white">Field crew schedule</h3>
-                                                <p className="mt-0.5 text-xs text-slate-400">All {MOCK_WORKIQ_RESPONDERS.length} technicians across shifts · assign work orders for <span className="font-semibold text-slate-200">{selected.id}</span> ({suggestedComponent} · {suggestedPriority}).</p>
+                                                <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-primary">Workers timetable</p>
+                                                <h3 className="mt-1 text-lg font-bold text-foreground">Field crew schedule</h3>
+                                                <p className="mt-0.5 text-xs text-muted-foreground">All {MOCK_WORKIQ_RESPONDERS.length} technicians across shifts · assign work orders for <span className="font-semibold text-foreground">{selected.id}</span> ({suggestedComponent} · {suggestedPriority}).</p>
                                             </div>
                                             <button
                                                 type="button"
                                                 onClick={() => setTechPopupOpen(true)}
-                                                className="ops-raise-btn inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-cyan-600 px-4 py-2 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.4)] hover:from-cyan-400 hover:to-cyan-500"
+                                                className="ops-raise-btn inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.4)] hover:bg-primary/90"
                                             >
                                                 <span aria-hidden="true">＋</span> Add work order
                                             </button>
                                         </div>
 
-                                        {woMessage && <p className="mt-2 rounded-lg border border-cyan-500/25 bg-cyan-500/[0.07] px-3 py-1.5 text-xs text-cyan-200">{woMessage}</p>}
+                                        {woMessage && <p className="mt-2 rounded-lg border border-cyan-500/25 bg-cyan-500/[0.07] px-3 py-1.5 text-xs text-primary">{woMessage}</p>}
 
                                         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
                                             {([
@@ -4631,16 +4731,16 @@ function App() {
                                             ] as const).map((col) => {
                                                 const crew = MOCK_WORKIQ_RESPONDERS.filter((w) => w.shift === col.key);
                                                 return (
-                                                    <div key={col.key} className="rounded-xl border border-[#22303f] bg-[#0a1830]/50 p-2.5">
+                                                    <div key={col.key} className="rounded-xl border border-border bg-secondary/50 p-2.5">
                                                         <div className="mb-2 flex items-center justify-between">
                                                             <div className="flex items-center gap-2">
                                                                 <span className="h-2 w-2 rounded-full bg-cyan-400" />
-                                                                <p className="text-xs font-semibold uppercase tracking-wide text-slate-200">{col.label}</p>
+                                                                <p className="text-xs font-semibold uppercase tracking-wide text-foreground">{col.label}</p>
                                                             </div>
-                                                            <p className="text-[10px] text-slate-500">{col.hint} · {crew.length}</p>
+                                                            <p className="text-[10px] text-muted-foreground">{col.hint} · {crew.length}</p>
                                                         </div>
                                                         {crew.length === 0 ? (
-                                                            <p className="rounded-lg border border-[#22303f] bg-[#101c2e] px-2 py-3 text-center text-[11px] text-slate-500">No crew on this shift.</p>
+                                                            <p className="rounded-lg border border-border bg-card px-2 py-3 text-center text-[11px] text-muted-foreground">No crew on this shift.</p>
                                                         ) : (
                                                             <ul className="space-y-2">
                                                                 {crew.map((person) => {
@@ -4649,39 +4749,39 @@ function App() {
                                                                         .filter((o) => o.assignee === person.name)
                                                                         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
                                                                     return (
-                                                                        <li key={person.id} className="ops-worker rounded-xl border border-[#2a313b]/70 bg-[#101c2e] p-2.5">
+                                                                        <li key={person.id} className="ops-worker rounded-xl border border-border bg-card p-2.5">
                                                                             <div className="flex items-start gap-2.5">
-                                                                                <img src={person.photo} alt={`${person.name} portrait`} className="h-11 w-11 shrink-0 rounded-lg border border-[#3a4657] object-cover" />
+                                                                                <img src={person.photo} alt={`${person.name} portrait`} className="h-11 w-11 shrink-0 rounded-lg border border-input object-cover" />
                                                                                 <div className="min-w-0 flex-1">
                                                                                     <div className="flex items-center gap-1.5">
-                                                                                        <p className="truncate text-sm font-semibold text-slate-100">{person.name}</p>
-                                                                                        {person.onCall && <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-300 ring-1 ring-emerald-500/40">On-call</span>}
+                                                                                        <p className="truncate text-sm font-semibold text-foreground">{person.name}</p>
+                                                                                        {person.onCall && <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-wind-healthy ring-1 ring-emerald-500/40">On-call</span>}
                                                                                     </div>
-                                                                                    <p className="truncate text-[11px] text-slate-400">{person.role}</p>
+                                                                                    <p className="truncate text-[11px] text-muted-foreground">{person.role}</p>
                                                                                 </div>
-                                                                                <span className="shrink-0 rounded-md bg-[#0a1830] px-1.5 py-0.5 text-[10px] text-slate-300 ring-1 ring-[#2a313b]">Load {load}</span>
+                                                                                <span className="shrink-0 rounded-md bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground ring-1 ring-[#2a313b]">Load {load}</span>
                                                                             </div>
                                                                             <div className="mt-2 flex flex-wrap items-center gap-1">
                                                                                 {person.skills.map((skill) => (
-                                                                                    <span key={skill} className="rounded-md bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-200 ring-1 ring-cyan-500/30">{skill}</span>
+                                                                                    <span key={skill} className="rounded-md bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-primary ring-1 ring-cyan-500/30">{skill}</span>
                                                                                 ))}
-                                                                                <span className="ml-auto text-[10px] text-slate-500">ETA {person.etaMin}m</span>
+                                                                                <span className="ml-auto text-[10px] text-muted-foreground">ETA {person.etaMin}m</span>
                                                                             </div>
-                                                                            <div className="mt-2 rounded-lg border border-[#22303f] bg-[#0a1830]/60 p-2">
-                                                                                <p className="text-[10px] uppercase tracking-wide text-slate-500">Assigned ({workerOrders.length})</p>
+                                                                            <div className="mt-2 rounded-lg border border-border bg-secondary/60 p-2">
+                                                                                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Assigned ({workerOrders.length})</p>
                                                                                 {workerOrders.length === 0 ? (
-                                                                                    <p className="mt-1 text-[11px] text-slate-500">No active work orders.</p>
+                                                                                    <p className="mt-1 text-[11px] text-muted-foreground">No active work orders.</p>
                                                                                 ) : (
                                                                                     <ul className="mt-1 space-y-1">
                                                                                         {workerOrders.slice(0, 2).map((o) => {
                                                                                             const dot = o.priority === "P1" ? "bg-rose-500" : o.priority === "P2" ? "bg-amber-500" : "bg-emerald-500";
-                                                                                            const chip = o.priority === "P1" ? "text-rose-300" : o.priority === "P2" ? "text-amber-300" : "text-emerald-300";
+                                                                                            const chip = o.priority === "P1" ? "text-wind-alarm" : o.priority === "P2" ? "text-wind-warning" : "text-wind-healthy";
                                                                                             return (
                                                                                                 <li key={o.id ?? `${o.turbineId}-${o.createdAt}`} className="flex items-center gap-1.5 text-[11px]">
                                                                                                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
-                                                                                                    <span className="truncate text-slate-300">{o.turbineId} · {o.component}</span>
+                                                                                                    <span className="truncate text-muted-foreground">{o.turbineId} · {o.component}</span>
                                                                                                     <span className={`ml-auto shrink-0 font-semibold ${chip}`}>{o.priority}</span>
-                                                                                                    <span className="shrink-0 capitalize text-slate-500">{o.status}</span>
+                                                                                                    <span className="shrink-0 capitalize text-muted-foreground">{o.status}</span>
                                                                                                 </li>
                                                                                             );
                                                                                         })}
@@ -4691,7 +4791,7 @@ function App() {
                                                                             <button
                                                                                 type="button"
                                                                                 onClick={() => void handleDispatchResponder(person)}
-                                                                                className="mt-2 w-full rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                                                                                className="mt-2 w-full rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1.5 text-[11px] font-semibold text-primary transition-colors hover:bg-accent"
                                                                             >
                                                                                 Assign {suggestedPriority} to {person.name.split(" ")[0]}
                                                                             </button>
@@ -4712,28 +4812,28 @@ function App() {
                                         <Panel title="Live analytics">
                                             <div>
                                                 <div className="mb-1 flex items-center justify-between gap-2">
-                                                    <p className="text-xs text-slate-400">Power trend (live)</p>
-                                                    <div className="flex overflow-hidden rounded border border-slate-700 text-[10px]">
+                                                    <p className="text-xs text-muted-foreground">Power trend (live)</p>
+                                                    <div className="flex overflow-hidden rounded border border-border text-[10px]">
                                                         {HISTORY_WINDOWS.map((window) => (
-                                                            <button key={window} type="button" onClick={() => setHistoryWindow(window)} className={`px-2 py-1 ${historyWindow === window ? "bg-cyan-600 text-white" : "bg-[#08142a] text-slate-300"}`}>
+                                                            <button key={window} type="button" onClick={() => setHistoryWindow(window)} className={`px-2 py-1 ${historyWindow === window ? "bg-primary text-white" : "bg-card text-muted-foreground"}`}>
                                                                 {window}
                                                             </button>
                                                         ))}
                                                     </div>
                                                 </div>
-                                                <Sparkline values={powerHistory} color={STATUS_COLORS[selected.status]} forecast={fc} />
+                                                <Sparkline values={powerHistory} color={STATUS_TEXT_COLORS[selected.status]} forecast={fc} />
                                             </div>
-                                            <div className="mt-2 rounded-xl border border-cyan-900/60 bg-[#06182f] px-2 py-2 text-xs">
+                                            <div className="mt-2 rounded-xl border border-cyan-900/60 bg-secondary px-2 py-2 text-xs">
                                                 <div className="flex items-center justify-between gap-2">
-                                                    <span className="text-slate-400">Forecast</span>
-                                                    <div className="flex overflow-hidden rounded border border-slate-700 text-[10px]">
+                                                    <span className="text-muted-foreground">Forecast</span>
+                                                    <div className="flex overflow-hidden rounded border border-border text-[10px]">
                                                         {[3, 5, 10].map((h) => (
                                                             <button
                                                                 key={h}
                                                                 type="button"
                                                                 onClick={() => setForecastHorizon(h)}
                                                                 aria-label={`Forecast horizon ${h} ticks`}
-                                                                className={`px-2 py-0.5 ${forecastHorizon === h ? "bg-cyan-600 text-white" : "bg-[#08142a] text-slate-300"}`}
+                                                                className={`px-2 py-0.5 ${forecastHorizon === h ? "bg-primary text-white" : "bg-card text-muted-foreground"}`}
                                                             >
                                                                 +{h}t
                                                             </button>
@@ -4741,18 +4841,18 @@ function App() {
                                                     </div>
                                                 </div>
                                                 <div className="mt-1 flex items-center justify-between">
-                                                    <span className="text-slate-500">+{forecastHorizon} ticks projected</span>
-                                                    <span className="font-semibold text-cyan-200">{forecast.toLocaleString()} kW</span>
+                                                    <span className="text-muted-foreground">+{forecastHorizon} ticks projected</span>
+                                                    <span className="font-semibold text-primary">{forecast.toLocaleString()} kW</span>
                                                 </div>
-                                                <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-400">
+                                                <div className="mt-0.5 flex items-center justify-between text-[11px] text-muted-foreground">
                                                     <span>Range {fc.lo.toLocaleString()}–{fc.hi.toLocaleString()} kW</span>
                                                     <span>Confidence {fc.confidence}%</span>
                                                 </div>
                                                 <div className="mt-1.5 grid grid-cols-3 gap-1">
                                                     {multiForecast.map((m) => (
-                                                        <div key={m.h} className="rounded bg-[#08142a] px-1.5 py-1 text-center">
-                                                            <div className="text-[10px] text-slate-500">+{m.h}t</div>
-                                                            <div className="text-[11px] font-medium text-cyan-200">{m.value.toLocaleString()}</div>
+                                                        <div key={m.h} className="rounded bg-card px-1.5 py-1 text-center">
+                                                            <div className="text-[10px] text-muted-foreground">+{m.h}t</div>
+                                                            <div className="text-[11px] font-medium text-primary">{m.value.toLocaleString()}</div>
                                                         </div>
                                                     ))}
                                                 </div>
@@ -4761,40 +4861,40 @@ function App() {
 
                                         <Panel title="SLA & escalation">
                                             {needsEscalation && (
-                                                <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-[11px] text-rose-200">
+                                                <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-[11px] text-wind-alarm">
                                                     <p>No responder above {escalationThreshold}% match for {suggestedPriority}. Escalate to manager.</p>
                                                     <button
                                                         type="button"
                                                         onClick={() => void handleEscalateManager()}
-                                                        className="mt-1.5 w-full rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                                                        className="mt-1.5 w-full rounded-lg bg-wind-alarm px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-wind-alarm/90"
                                                     >
                                                         Escalate to Ops Duty Manager
                                                     </button>
                                                 </div>
                                             )}
-                                            <div className={`rounded-xl border px-3 py-2.5 text-[11px] ${isSlaOverdue ? "border-rose-500/45 bg-rose-500/10 text-rose-200" : "border-[#2a313b]/70 bg-[#151f2b] text-slate-300"}`}>
+                                            <div className={`rounded-xl border px-3 py-2.5 text-[11px] ${isSlaOverdue ? "border-rose-500/45 bg-rose-500/10 text-wind-alarm" : "border-border bg-secondary text-muted-foreground"}`}>
                                                 <div className="flex items-center gap-2.5" role="group" aria-label={`SLA ${orderPriority}: ${slaState.label}, ${Math.round(slaState.fraction * 100)}% of window elapsed`}>
                                                     <svg viewBox="0 0 36 36" className="h-11 w-11 shrink-0" aria-hidden="true">
-                                                        <circle cx="18" cy="18" r="15.5" fill="none" stroke="#2a313b" strokeWidth="4" />
+                                                        <circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--wind-border)" strokeWidth="4" />
                                                         <circle
                                                             cx="18"
                                                             cy="18"
                                                             r="15.5"
                                                             fill="none"
-                                                            stroke={slaState.color}
+                                                            stroke={slaTextColor}
                                                             strokeWidth="4"
                                                             strokeLinecap="round"
                                                             strokeDasharray={`${(slaState.fraction * 97.4).toFixed(1)} 97.4`}
                                                             transform="rotate(-90 18 18)"
                                                         />
-                                                        <text x="18" y="20.5" textAnchor="middle" fontSize="9" fill="#e7edf5" fontWeight="600">{Math.round(slaState.fraction * 100)}%</text>
+                                                        <text x="18" y="20.5" textAnchor="middle" fontSize="9" fill="var(--wind-ink)" fontWeight="600">{Math.round(slaState.fraction * 100)}%</text>
                                                     </svg>
                                                     <div className="min-w-0 flex-1">
                                                         <p className="flex items-center justify-between gap-2">
                                                             <span>SLA {orderPriority}</span>
-                                                            <span className="font-semibold" style={{ color: slaState.color }}>{slaState.label}</span>
+                                                            <span className="font-semibold" style={{ color: slaTextColor }}>{slaState.label}</span>
                                                         </p>
-                                                        <p className="mt-0.5 text-[10px] text-slate-400">
+                                                        <p className="mt-0.5 text-[10px] text-muted-foreground">
                                                             {isSlaOverdue ? `Overdue by ${Math.max(0, (orderAgeMin ?? orderSlaMin) - orderSlaMin)} min` : `${slaRemainingMin} min remaining of ${orderSlaMin} min budget`}
                                                         </p>
                                                     </div>
@@ -4803,24 +4903,24 @@ function App() {
                                                     <button
                                                         type="button"
                                                         onClick={() => void handleEscalateRegional()}
-                                                        className="mt-2 w-full rounded-lg bg-rose-700 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-600"
+                                                        className="mt-2 w-full rounded-lg bg-wind-alarm px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-wind-alarm/90"
                                                     >
                                                         Escalate to Regional Reliability Lead
                                                     </button>
                                                 )}
-                                                {escalationStage !== "none" && <p className="mt-1 text-[10px] text-amber-200">Escalation stage: {escalationStage.toUpperCase()}</p>}
+                                                {escalationStage !== "none" && <p className="mt-1 text-[10px] text-wind-warning">Escalation stage: {escalationStage.toUpperCase()}</p>}
                                                 <ul className="mt-2 space-y-1">
                                                     {escalationTimeline.map((entry, i) => {
-                                                        const dot = entry.state === "done" ? "#5fa27b" : entry.state === "current" ? slaState.color : "#3a4657";
+                                                        const dot = entry.state === "done" ? STATUS_TEXT_COLORS.healthy : entry.state === "current" ? slaTextColor : "var(--wind-muted)";
                                                         return (
                                                             <li key={entry.id} className="flex items-start gap-2">
                                                                 <div className="flex flex-col items-center">
-                                                                    <span className="mt-0.5 h-2.5 w-2.5 rounded-full border border-[#0a1830]" style={{ backgroundColor: dot }} />
-                                                                    {i < escalationTimeline.length - 1 && <span className="h-3 w-px bg-slate-600" />}
+                                                                    <span className="mt-0.5 h-2.5 w-2.5 rounded-full border border-border" style={{ backgroundColor: dot }} />
+                                                                    {i < escalationTimeline.length - 1 && <span className="h-3 w-px bg-[#48667b]" />}
                                                                 </div>
                                                                 <div className="min-w-0 flex-1 leading-tight">
-                                                                    <p className={`truncate text-[11px] ${entry.state === "pending" ? "text-slate-500" : "text-slate-200"}`}>{entry.label}</p>
-                                                                    <p className="text-[9px] uppercase tracking-wide" style={{ color: entry.state === "pending" ? "#64748b" : dot }}>{entry.state} · {entry.note}</p>
+                                                                    <p className={`truncate text-[11px] ${entry.state === "pending" ? "text-muted-foreground" : "text-foreground"}`}>{entry.label}</p>
+                                                                    <p className="text-[9px] uppercase tracking-wide" style={{ color: dot }}>{entry.state} · {entry.note}</p>
                                                                 </div>
                                                             </li>
                                                         );
@@ -4836,30 +4936,30 @@ function App() {
                                     <div className="lg:col-span-2">
                                         <Panel title={`Work orders (${maintenanceOrders.length})`}>
                                             {maintenanceOrders.length === 0 ? (
-                                                <p className="text-xs text-slate-400">No work orders yet. Add one from the Workers timetable above.</p>
+                                                <p className="text-xs text-muted-foreground">No work orders yet. Add one from the Workers timetable above.</p>
                                             ) : (
                                                 <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                                     {maintenanceOrders.slice(0, 8).map((o) => {
                                                         const ageMin = elapsedMinutesSince(o.createdAt);
                                                         const bar = o.priority === "P1" ? "bg-rose-500" : o.priority === "P2" ? "bg-amber-500" : "bg-emerald-500";
-                                                        const chip = o.priority === "P1" ? "bg-rose-500/10 text-rose-300 ring-rose-500/40" : o.priority === "P2" ? "bg-amber-500/10 text-amber-300 ring-amber-500/40" : "bg-emerald-500/10 text-emerald-300 ring-emerald-500/40";
+                                                        const chip = o.priority === "P1" ? "bg-rose-500/10 text-wind-alarm ring-rose-500/40" : o.priority === "P2" ? "bg-amber-500/10 text-wind-warning ring-amber-500/40" : "bg-emerald-500/10 text-wind-healthy ring-emerald-500/40";
                                                         return (
-                                                            <li key={o.id ?? `${o.turbineId}-${o.createdAt}`} className="ops-order-card relative overflow-hidden rounded-xl border border-[#2a313b]/70 bg-[#101c2e] py-2.5 pl-4 pr-3">
+                                                            <li key={o.id ?? `${o.turbineId}-${o.createdAt}`} className="ops-order-card relative overflow-hidden rounded-xl border border-border bg-card py-2.5 pl-4 pr-3">
                                                                 <span className={`absolute left-0 top-0 h-full w-1 ${bar}`} />
                                                                 <div className="flex items-center justify-between gap-2">
                                                                     <div className="min-w-0">
-                                                                        <p className="truncate text-sm font-semibold text-slate-100">{o.turbineId}</p>
-                                                                        <p className="truncate text-[11px] text-slate-400">{o.component}</p>
+                                                                        <p className="truncate text-sm font-semibold text-foreground">{o.turbineId}</p>
+                                                                        <p className="truncate text-[11px] text-muted-foreground">{o.component}</p>
                                                                     </div>
                                                                     <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${chip}`}>{o.priority}</span>
                                                                 </div>
-                                                                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                                                                <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
                                                                     <span className="capitalize">{o.status}</span>
                                                                     <span>{ageMin} min old</span>
                                                                 </div>
                                                                 <div className="mt-1 flex items-center justify-between text-[11px]">
-                                                                    <span className="text-slate-500">Assignee</span>
-                                                                    <span className="truncate text-slate-300">{o.assignee || "Unassigned"}</span>
+                                                                    <span className="text-muted-foreground">Assignee</span>
+                                                                    <span className="truncate text-muted-foreground">{o.assignee || "Unassigned"}</span>
                                                                 </div>
                                                             </li>
                                                         );
@@ -4872,24 +4972,24 @@ function App() {
                                     <Panel
                                         title="Dispatch notes (ontology)"
                                         action={
-                                            <button type="button" onClick={loadNotes} className="text-xs text-emerald-300 hover:text-emerald-100" title="Refresh from backend">
+                                            <button type="button" onClick={loadNotes} className="text-xs text-wind-healthy hover:text-wind-healthy" title="Refresh from backend">
                                                 {notesLoading ? "…" : "↻"}
                                             </button>
                                         }
                                     >
                                         {notes.length === 0 ? (
-                                            <p className="text-xs text-slate-400">No notes yet. Use the writeback form to persist one to the backend.</p>
+                                            <p className="text-xs text-muted-foreground">No notes yet. Use the writeback form to persist one to the backend.</p>
                                         ) : (
                                             <ul className="space-y-1 text-xs">
                                                 {notes.map((n) => (
-                                                    <li key={n.id ?? `${n.turbineId}-${n.createdAt}`} className="rounded bg-[#0b2a20aa] px-2 py-1">
+                                                    <li key={n.id ?? `${n.turbineId}-${n.createdAt}`} className="rounded bg-secondary px-2 py-1">
                                                         <div className="flex items-center justify-between">
-                                                            <span className="text-slate-200">{n.turbineId}</span>
-                                                            <span style={{ color: STATUS_COLORS[n.status as TurbineStatus] ?? "#94a3b8" }}>
+                                                            <span className="text-foreground">{n.turbineId}</span>
+                                                            <span style={{ color: STATUS_TEXT_COLORS[n.status as TurbineStatus] ?? "var(--wind-muted)" }}>
                                                                 {n.status} · {n.powerKw.toLocaleString()} kW
                                                             </span>
                                                         </div>
-                                                        {n.note && <p className="mt-0.5 truncate text-[11px] text-slate-400" title={n.note}>{n.note}</p>}
+                                                        {n.note && <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={n.note}>{n.note}</p>}
                                                     </li>
                                                 ))}
                                             </ul>
@@ -4900,33 +5000,33 @@ function App() {
                                 {/* 3.5 — Tools & advanced: relocated dispatch console controls (what-if, writeback, quality & roster) */}
                                 <section className="ops-section">
                                     <Panel title="Tools & advanced">
-                                        <p className="mb-3 text-[11px] text-slate-400">Dispatch planning, ontology writeback, quality checks and the responder roster — collapsed by default; expand what you need.</p>
+                                        <p className="mb-3 text-[11px] text-muted-foreground">Dispatch planning, ontology writeback, quality checks and the responder roster — collapsed by default; expand what you need.</p>
                                         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                             {/* What-if planning — collapsible; feeds the scenario used by every raised work order */}
                                             <details className="wow-disclosure">
                                                 <summary>What-if planning</summary>
                                                 <div className="wow-disclosure-body">
-                                                    <div className="rounded-xl border border-white/5 bg-[#0a1830]/60 p-3">
-                                                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">Simulate intervention</p>
-                                                        <p className="mb-2 mt-0.5 text-[11px] text-slate-400">Model curtailment and a maintenance window against {selected.id}'s current output baseline. These values are attached to every work order you raise.</p>
-                                                        <div className="grid grid-cols-3 gap-2 text-xs text-slate-400">
+                                                    <div className="rounded-xl border border-border bg-secondary/60 p-3">
+                                                        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Simulate intervention</p>
+                                                        <p className="mb-2 mt-0.5 text-[11px] text-muted-foreground">Model curtailment and a maintenance window against {selected.id}'s current output baseline. These values are attached to every work order you raise.</p>
+                                                        <div className="grid grid-cols-3 gap-2 text-xs text-muted-foreground">
                                                             <label className="flex flex-col gap-1">
                                                                 Curtail %
-                                                                <input type="number" min={0} max={100} value={simCurtail} onChange={(e) => setSimCurtail(Number(e.target.value))} aria-label="Curtailment percent" className="rounded-lg border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <input type="number" min={0} max={100} value={simCurtail} onChange={(e) => setSimCurtail(Number(e.target.value))} aria-label="Curtailment percent" className="rounded-lg border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                             <label className="flex flex-col gap-1">
                                                                 Downtime (t)
-                                                                <input type="number" min={0} max={simHorizon} value={simDowntime} onChange={(e) => setSimDowntime(Number(e.target.value))} aria-label="Maintenance downtime ticks" className="rounded-lg border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <input type="number" min={0} max={simHorizon} value={simDowntime} onChange={(e) => setSimDowntime(Number(e.target.value))} aria-label="Maintenance downtime ticks" className="rounded-lg border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                             <label className="flex flex-col gap-1">
                                                                 Horizon (t)
-                                                                <input type="number" min={1} max={96} value={simHorizon} onChange={(e) => setSimHorizon(Number(e.target.value))} aria-label="Scenario horizon ticks" className="rounded-lg border border-slate-700 bg-[#08142a] px-2 py-1 text-slate-100" />
+                                                                <input type="number" min={1} max={96} value={simHorizon} onChange={(e) => setSimHorizon(Number(e.target.value))} aria-label="Scenario horizon ticks" className="rounded-lg border border-border bg-card px-2 py-1 text-foreground" />
                                                             </label>
                                                         </div>
-                                                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-slate-300">
-                                                            <div className="flex justify-between"><dt className="text-slate-400">Projected output</dt><dd>{scenario.projectedKw.toLocaleString()} kW</dd></div>
-                                                            <div className="flex justify-between"><dt className="text-slate-400">Running</dt><dd>{scenario.runningTicks}/{simHorizon} t</dd></div>
-                                                            <div className="col-span-2 flex justify-between border-t border-slate-700/60 pt-1"><dt className="text-slate-400">Energy vs baseline</dt><dd className={scenario.energyDeltaKwt < 0 ? "text-rose-300" : "text-emerald-300"}>{scenario.energyDeltaKwt >= 0 ? "+" : ""}{scenario.energyDeltaKwt.toLocaleString()} kW·t</dd></div>
+                                                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                                                            <div className="flex justify-between"><dt className="text-muted-foreground">Projected output</dt><dd>{scenario.projectedKw.toLocaleString()} kW</dd></div>
+                                                            <div className="flex justify-between"><dt className="text-muted-foreground">Running</dt><dd>{scenario.runningTicks}/{simHorizon} t</dd></div>
+                                                            <div className="col-span-2 flex justify-between border-t border-border pt-1"><dt className="text-muted-foreground">Energy vs baseline</dt><dd className={scenario.energyDeltaKwt < 0 ? "text-wind-alarm" : "text-wind-healthy"}>{scenario.energyDeltaKwt >= 0 ? "+" : ""}{scenario.energyDeltaKwt.toLocaleString()} kW·t</dd></div>
                                                         </dl>
                                                     </div>
                                                 </div>
@@ -4936,25 +5036,25 @@ function App() {
                                             <details className="wow-disclosure">
                                                 <summary>Advanced dispatch &amp; writeback</summary>
                                                 <div className="wow-disclosure-body space-y-2">
-                                                    <p className="text-[11px] text-slate-400">
-                                                        Current mode: <span className={canWriteback ? "text-emerald-300" : "text-amber-300"}>{canWriteback ? "Operator" : "Viewer"}</span>
+                                                    <p className="text-[11px] text-muted-foreground">
+                                                        Current mode: <span className={canWriteback ? "text-wind-healthy" : "text-wind-warning"}>{canWriteback ? "Operator" : "Viewer"}</span>
                                                         {canWriteback ? " — ontology writeback enabled." : " — writeback is read-only, but dispatch/escalation demo actions auto-switch to Operator."}
                                                     </p>
                                                     <div className="flex gap-2">
-                                                        <label className="flex-1 text-xs text-slate-400">
+                                                        <label className="flex-1 text-xs text-muted-foreground">
                                                             Action
                                                             <select
                                                                 value={wbAction}
                                                                 onChange={(e) => setWbAction(e.target.value)}
                                                                 disabled={!canWriteback}
-                                                                className="mt-1 w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-sm text-slate-100"
+                                                                className="mt-1 w-full rounded border border-border bg-card px-2 py-1 text-sm text-foreground"
                                                             >
                                                                 {["Acknowledge", "Inspect", "Throttle", "Boost", "Shutdown"].map((a) => (
                                                                     <option key={a} value={a}>{a}</option>
                                                                 ))}
                                                             </select>
                                                         </label>
-                                                        <label className="flex-1 text-xs text-slate-400">
+                                                        <label className="flex-1 text-xs text-muted-foreground">
                                                             Setpoint (kW)
                                                             <input
                                                                 type="number"
@@ -4962,7 +5062,7 @@ function App() {
                                                                 onChange={(e) => setWbSetpoint(e.target.value)}
                                                                 disabled={!canWriteback}
                                                                 placeholder={String(selected.powerKw)}
-                                                                className="mt-1 w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-sm text-slate-100"
+                                                                className="mt-1 w-full rounded border border-border bg-card px-2 py-1 text-sm text-foreground"
                                                             />
                                                         </label>
                                                     </div>
@@ -4971,17 +5071,17 @@ function App() {
                                                         onChange={(e) => setWbNote(e.target.value)}
                                                         disabled={!canWriteback}
                                                         placeholder="Optional note…"
-                                                        className="w-full rounded border border-slate-700 bg-[#08142a] px-2 py-1 text-sm text-slate-100"
+                                                        className="w-full rounded border border-border bg-card px-2 py-1 text-sm text-foreground"
                                                     />
                                                     <button
                                                         type="button"
                                                         onClick={handleWriteback}
                                                         disabled={!canWriteback}
-                                                        className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                                                        className="w-full rounded-lg bg-wind-healthy px-3 py-2 text-sm font-medium text-white hover:bg-wind-healthy/90 disabled:cursor-not-allowed disabled:opacity-50"
                                                     >
                                                         {canWriteback ? `Write ${wbAction} to ontology` : "Viewer mode — writeback disabled"}
                                                     </button>
-                                                    {writebackMessage && <p className="text-xs text-emerald-300">{writebackMessage}</p>}
+                                                    {writebackMessage && <p className="text-xs text-wind-healthy">{writebackMessage}</p>}
                                                 </div>
                                             </details>
 
@@ -4989,10 +5089,10 @@ function App() {
                                                 <summary>Dispatch quality &amp; evidence</summary>
                                                 <div className="wow-disclosure-body space-y-2 text-[10px]">
                                                     <div>
-                                                        <p className="text-[#b8c1cc]">Dispatch quality score: <span className="font-semibold text-slate-100">{dispatchQuality.score}%</span></p>
-                                                        <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-slate-400">
+                                                        <p className="text-muted-foreground">Dispatch quality score: <span className="font-semibold text-foreground">{dispatchQuality.score}%</span></p>
+                                                        <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-muted-foreground">
                                                             {dispatchQuality.checks.map((check) => (
-                                                                <span key={check.label} className={check.ok ? "text-emerald-300" : "text-amber-300"}>
+                                                                <span key={check.label} className={check.ok ? "text-wind-healthy" : "text-wind-warning"}>
                                                                     {check.ok ? "OK" : "WARN"} {check.label}
                                                                 </span>
                                                             ))}
@@ -5000,7 +5100,7 @@ function App() {
                                                         <button
                                                             type="button"
                                                             onClick={handleRunDispatchQualityCheck}
-                                                            className="mt-1.5 w-full rounded border border-[#b8c1cc]/60 bg-[#233040] px-2 py-1 text-[11px] font-medium text-[#e7edf5] hover:bg-[#2f3c4d]"
+                                                            className="mt-1.5 w-full rounded border border-input bg-accent px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
                                                         >
                                                             Run Dispatch Quality Check
                                                         </button>
@@ -5013,15 +5113,15 @@ function App() {
                                                                     key={ev.id}
                                                                     type="button"
                                                                     onClick={() => setSelectedEvidenceId(ev.id)}
-                                                                    className={`rounded border p-1 text-left ${active ? "border-cyan-500" : "border-slate-700 hover:border-slate-500"}`}
+                                                                    className={`rounded border p-1 text-left ${active ? "border-cyan-500" : "border-border hover:border-slate-500"}`}
                                                                 >
                                                                     <img src={ev.image} alt={ev.label} className="h-14 w-full rounded object-cover" />
-                                                                    <p className="mt-0.5 truncate text-[10px] text-slate-300" title={ev.label}>{ev.label}</p>
+                                                                    <p className="mt-0.5 truncate text-[10px] text-muted-foreground" title={ev.label}>{ev.label}</p>
                                                                 </button>
                                                             );
                                                         })}
                                                     </div>
-                                                    {selectedEvidence && <p className="text-[10px] text-slate-500">Selected evidence: {selectedEvidence.label}</p>}
+                                                    {selectedEvidence && <p className="text-[10px] text-muted-foreground">Selected evidence: {selectedEvidence.label}</p>}
                                                 </div>
                                             </details>
 
@@ -5029,12 +5129,12 @@ function App() {
                                                 <summary>Responder roster &amp; filters</summary>
                                                 <div className="wow-disclosure-body space-y-1.5">
                                                     <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                                                        <label className="rounded border border-[#2a313b]/70 bg-[#151f2b] px-1.5 py-1 text-slate-300">
+                                                        <label className="rounded border border-border bg-secondary px-1.5 py-1 text-muted-foreground">
                                                             Shift
                                                             <select
                                                                 value={responderShiftFilter}
                                                                 onChange={(e) => setResponderShiftFilter(e.target.value as "all" | "day" | "swing" | "night")}
-                                                                className="mt-0.5 w-full bg-transparent text-slate-100 outline-none"
+                                                                className="mt-0.5 w-full bg-transparent text-foreground outline-none"
                                                             >
                                                                 <option value="all">All</option>
                                                                 <option value="day">Day</option>
@@ -5045,45 +5145,45 @@ function App() {
                                                         <button
                                                             type="button"
                                                             onClick={() => setOnCallOnly((v) => !v)}
-                                                            className={`rounded border px-1.5 py-1 text-left ${onCallOnly ? "border-[#b8c1cc]/60 bg-[#232a31] text-[#e7edf5]" : "border-[#2a313b]/70 bg-[#151f2b] text-slate-300"}`}
+                                                            className={`rounded border px-1.5 py-1 text-left ${onCallOnly ? "border-input bg-accent text-foreground" : "border-border bg-secondary text-muted-foreground"}`}
                                                         >
                                                             On-call only: {onCallOnly ? "ON" : "OFF"}
                                                         </button>
                                                     </div>
-                                                    <div className="flex flex-wrap items-center gap-1 rounded border border-[#2a313b]/70 bg-[#101925] px-2 py-1 text-[10px]" aria-label="Responder availability board">
-                                                        <span className="font-semibold uppercase tracking-wide text-cyan-300/90">Roster</span>
-                                                        <span className="text-slate-300">{responderAvailability.total} in scope</span>
-                                                        <span className="text-emerald-300">· {responderAvailability.onCall} on-call</span>
-                                                        <span className="text-sky-300">· {responderAvailability.free} free</span>
-                                                        <span className="ml-auto text-slate-400">D{responderAvailability.byShift.day} · S{responderAvailability.byShift.swing} · N{responderAvailability.byShift.night}</span>
+                                                    <div className="flex flex-wrap items-center gap-1 rounded border border-border bg-card px-2 py-1 text-[10px]" aria-label="Responder availability board">
+                                                        <span className="font-semibold uppercase tracking-wide text-primary/90">Roster</span>
+                                                        <span className="text-muted-foreground">{responderAvailability.total} in scope</span>
+                                                        <span className="text-wind-healthy">· {responderAvailability.onCall} on-call</span>
+                                                        <span className="text-primary">· {responderAvailability.free} free</span>
+                                                        <span className="ml-auto text-muted-foreground">D{responderAvailability.byShift.day} · S{responderAvailability.byShift.swing} · N{responderAvailability.byShift.night}</span>
                                                     </div>
                                                     <ul className="space-y-1.5">
                                                         {suggestedResponders.map((person) => (
-                                                            <li key={person.id} className="rounded border border-[#2a313b]/70 bg-[#151f2b] px-2 py-1.5">
+                                                            <li key={person.id} className="rounded border border-border bg-secondary px-2 py-1.5">
                                                                 <div className="flex items-center gap-2">
-                                                                    <img src={person.photo} alt={`${person.name} portrait`} className="h-8 w-8 rounded-md border border-[#3a4657] object-cover" />
+                                                                    <img src={person.photo} alt={`${person.name} portrait`} className="h-8 w-8 rounded-md border border-input object-cover" />
                                                                     <div className="min-w-0 flex-1">
-                                                                        <p className="truncate text-xs font-medium text-slate-100">{person.name}</p>
-                                                                        <p className="truncate text-[11px] text-slate-400">{person.role}</p>
+                                                                        <p className="truncate text-xs font-medium text-foreground">{person.name}</p>
+                                                                        <p className="truncate text-[11px] text-muted-foreground">{person.role}</p>
                                                                     </div>
                                                                     <div className="text-right">
-                                                                        <p className="text-[11px] font-semibold text-[#e7edf5]">{Math.round(person.score)}%</p>
-                                                                        <p className="text-[10px] text-slate-500">match</p>
+                                                                        <p className="text-[11px] font-semibold text-foreground">{Math.round(person.score)}%</p>
+                                                                        <p className="text-[10px] text-muted-foreground">match</p>
                                                                     </div>
                                                                 </div>
-                                                                <p className="mt-1 text-[10px] text-slate-400">{person.reason}</p>
-                                                                <p className="mt-0.5 text-[10px] text-slate-500">Shift {person.shift} · On-call {person.onCall ? "yes" : "no"} · Active {person.currentLoad}</p>
+                                                                <p className="mt-1 text-[10px] text-muted-foreground">{person.reason}</p>
+                                                                <p className="mt-0.5 text-[10px] text-muted-foreground">Shift {person.shift} · On-call {person.onCall ? "yes" : "no"} · Active {person.currentLoad}</p>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => void handleDispatchResponder(person)}
-                                                                    className="mt-1.5 w-full rounded bg-[#6f7f93] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#8190a3]"
+                                                                    className="mt-1.5 w-full rounded bg-primary px-2 py-1 text-[11px] font-medium text-white hover:bg-primary/90"
                                                                 >
                                                                     {`Dispatch ${person.name.split(" ")[0]}`}
                                                                 </button>
                                                             </li>
                                                         ))}
                                                         {suggestedResponders.length === 0 && (
-                                                            <li className="rounded border border-[#2a313b]/70 bg-[#151f2b] px-2 py-1.5 text-[11px] text-slate-400">
+                                                            <li className="rounded border border-border bg-secondary px-2 py-1.5 text-[11px] text-muted-foreground">
                                                                 No responders available for selected filter.
                                                             </li>
                                                         )}
@@ -5097,24 +5197,24 @@ function App() {
                                 {/* 4 — Signal thresholds (governance) */}
                                 <section className="ops-section">
                                     <Panel
-                                        title="Signal thresholds (ontology)"
+                                        title="Signal thresholds"
                                         action={
                                             <span
-                                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${thresholdsPublished != null ? "bg-emerald-900/60 text-emerald-300" : "bg-slate-700/60 text-slate-300"}`}
-                                                title="Bands seeded from SIGNAL_METADATA and published to the Fabric SensorThreshold entity"
+                                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${thresholdsPublished != null ? "bg-emerald-100 text-wind-healthy" : "bg-secondary text-muted-foreground"}`}
+                                                title="Bands seeded from SIGNAL_METADATA and published to the Rayfin app backend"
                                             >
                                                 {thresholdsPublished != null ? `● Published to Fabric (${thresholdsPublished})` : "○ Pending"}
                                             </span>
                                         }
                                     >
-                                        <p className="mb-2 text-[11px] text-slate-400">
+                                        <p className="mb-2 text-[11px] text-muted-foreground">
                                             The single source of truth for warn / alarm bands. These drive turbine status, the
                                             relationship-graph tooltips, and the digital-twin meters — and are published to the
-                                            ontology backend so they are auditable outside the client.
+                                            Rayfin app backend so they are auditable outside the client.
                                         </p>
-                                        <div className="overflow-hidden rounded border border-slate-700/60">
+                                        <div className="overflow-hidden rounded border border-border">
                                             <table className="w-full text-left text-xs">
-                                                <thead className="bg-[#08142a] text-slate-400">
+                                                <thead className="bg-card text-muted-foreground">
                                                     <tr>
                                                         <th className="px-2 py-1 font-medium">Signal</th>
                                                         <th className="px-2 py-1 font-medium">Ontology property</th>
@@ -5124,14 +5224,14 @@ function App() {
                                                 </thead>
                                                 <tbody>
                                                     {thresholdRows().map((row) => (
-                                                        <tr key={row.signalKey} className="border-t border-slate-800/80">
-                                                            <td className="px-2 py-1 capitalize text-slate-200">{row.signalKey}</td>
-                                                            <td className="px-2 py-1 text-cyan-200">{row.ontologyProperty}</td>
-                                                            <td className="px-2 py-1 text-slate-300">{formatBand(row)}</td>
+                                                        <tr key={row.signalKey} className="border-t border-border">
+                                                            <td className="px-2 py-1 capitalize text-foreground">{row.signalKey}</td>
+                                                            <td className="px-2 py-1 text-primary">{row.ontologyProperty}</td>
+                                                            <td className="px-2 py-1 text-muted-foreground">{formatBand(row)}</td>
                                                             <td className="px-2 py-1">
                                                                 {row.governsHealth
-                                                                    ? <span className="text-emerald-300">yes</span>
-                                                                    : <span className="text-slate-500">no</span>}
+                                                                    ? <span className="text-wind-healthy">yes</span>
+                                                                    : <span className="text-muted-foreground">no</span>}
                                                             </td>
                                                         </tr>
                                                     ))}
@@ -5145,141 +5245,212 @@ function App() {
                     )}
 
                     {view === "ask" && (
-                        <div className="h-full overflow-y-auto p-4">
+                        <div className="ask-copilot h-full overflow-y-auto p-4">
                             <div className="ask-wow mx-auto max-w-3xl space-y-4">
+                                <header className="ask-intro">
+                                    <div className="ask-intro-top">
+                                        <span className="ask-mark" aria-hidden="true">✦</span>
+                                        <span className="ask-brand">IQ ASSISTANT · WIND TURBINE</span>
+                                        <button type="button" className="ask-reset" disabled={askLoading}
+                                            onClick={() => { setAskConversation([]); setAskResult(null); setAskError(null); setAskHistory([]); setQuestion(""); askCacheRef.current.clear(); }}>
+                                            + New chat
+                                        </button>
+                                    </div>
+                                    <h2>Let's explore your wind data</h2>
+                                    <p>Ask a question, explore the answer and check its source.</p>
+                                    <p className="ask-context-note">Fleet snapshot: {liveView ? "Fabric telemetry" : "simulated telemetry"}.</p>
+                                    <p className="ask-context-note">Questions are sent individually; previous messages are not included as context.</p>
+                                </header>
                                 {/* Hero: ask box */}
-                                <div className="relative overflow-hidden rounded-2xl border border-cyan-500/25 bg-gradient-to-br from-cyan-500/10 via-[#0b1a30]/70 to-transparent p-5 shadow-[0_20px_45px_rgba(4,20,40,0.45)]">
+                                <div className="ask-composer relative overflow-hidden rounded-2xl p-5">
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="flex items-center gap-3">
                                             <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-2xl">💬</span>
                                             <div>
-                                                <h2 className="text-lg font-semibold leading-tight text-slate-100">Ask Fabric IQ</h2>
-                                                <p className="text-xs text-slate-400">Plain-language answers over your live wind fleet.</p>
+                                                <h3 className="text-lg font-semibold leading-tight">Ask IQ</h3>
+                                                <p className="text-xs text-muted-foreground">Choose a source for your question.</p>
                                             </div>
                                         </div>
-                                        <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${isDataAgentConfigured() ? "bg-emerald-500/15 text-emerald-300" : "bg-cyan-500/15 text-cyan-300"}`}>
-                                            {isDataAgentConfigured() ? "● Live Data Agent" : "● Fabric IQ"}
+                                        <span className="shrink-0 rounded-full bg-cyan-500/15 px-2.5 py-1 text-[10px] font-semibold text-primary">
+                                            {isLocalDemoMode() ? "● Local demo · synthetic data"
+                                                : askSource === "work-iq" ? (workIqUrl() ? "● Work IQ gateway configured" : "● Work IQ not configured")
+                                                : askSource === "fabric-iq" ? (fabricIqUrl() ? "● Fabric IQ gateway configured" : "● Fabric IQ not configured")
+                                                : fabricIqUrl() ? "● Power BI gateway configured" : isDataAgentConfigured() ? "● Data Agent configured" : "● Demo mode"}
                                         </span>
                                     </div>
+
+                                    <label className="mt-4 block text-xs text-muted-foreground">
+                                        Answer source
+                                        <select aria-label="Answer source" value={askSource} disabled={askLoading}
+                                            onChange={(event) => {
+                                                const value = event.target.value;
+                                                if (value === "auto" || value === "fabric-iq" || value === "work-iq") setAskSource(value);
+                                            }}
+                                            className="mt-1 block w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
+                                            <option value="auto">Automatic · fleet assistant</option>
+                                            <option value="fabric-iq">Fabric IQ · Power BI</option>
+                                            <option value="work-iq">Work IQ · Microsoft 365</option>
+                                        </select>
+                                    </label>
+                                    {askSource !== "auto" && (
+                                        <p className="mt-2 text-xs text-muted-foreground">
+                                            {isLocalDemoMode()
+                                                ? "Remote sources are disabled in local demo mode."
+                                                : (askSource === "fabric-iq" ? fabricIqUrl() : workIqUrl())
+                                                ? "Gateway configured; access and connectivity are verified when you ask."
+                                                : `${askSource === "fabric-iq" ? "Fabric IQ" : "Work IQ"} gateway is not configured.`}
+                                            {askSource === "work-iq" && " Your question is sent to the Microsoft 365 gateway; no fleet context is included."}
+                                        </p>
+                                    )}
 
                                     <div className="relative mt-4">
                                         <textarea
                                             value={question}
                                             onChange={(e) => setQuestion(e.target.value)}
-                                            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void runAsk(); } }}
+                                            aria-label="Fleet question"
+                                            maxLength={2000}
+                                            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!askLoading) void runAsk(); } }}
                                             rows={3}
                                             placeholder="Ask about output, alarms, vibration, wind, dispatch notes…"
-                                            className="w-full resize-none rounded-xl border border-slate-700 bg-[#08142a] px-3 py-2.5 text-sm shadow-inner shadow-black/30 focus:border-cyan-500/70 focus:outline-none"
+                                            className="w-full resize-none rounded-xl border border-border bg-card px-3 py-2.5 text-sm focus:border-primary focus:outline-none"
                                         />
-                                        <span className="pointer-events-none absolute bottom-2 right-3 text-[10px] text-slate-500">Ctrl+Enter</span>
+                                        <span className="pointer-events-none absolute bottom-2 right-3 text-[10px] text-muted-foreground">Enter to send · Shift+Enter for a new line</span>
                                     </div>
 
                                     <button
                                         type="button"
                                         onClick={() => void runAsk()}
                                         disabled={askLoading}
-                                        className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-600 px-3 py-2.5 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.45)] transition-all duration-200 hover:-translate-y-[1px] hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
+                                        className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2.5 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.45)] transition-all duration-200 hover:-translate-y-[1px] hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                         <span aria-hidden="true">{askLoading ? "⏳" : "✨"}</span>
-                                        {askLoading ? "Thinking…" : "Ask Fabric IQ"}
+                                        {askLoading ? "Thinking…" : askSource === "work-iq" ? "Ask Work IQ" : "Ask Fabric IQ"}
                                     </button>
 
-                                    <div className="mt-4">
-                                        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">Try asking</p>
+                                    {askSource !== "work-iq" && <div className="mt-4">
+                                        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Try asking</p>
+                                        {fabricIqUrl() && !isLocalDemoMode() && (
+                                            <div className="mb-2 flex flex-wrap gap-1.5">
+                                                {FABRIC_IQ_QUESTIONS.map((q) => (
+                                                    <button key={q} type="button" disabled={askLoading}
+                                                        onClick={() => { setQuestion(q); void runAsk(q); }}
+                                                        className="rounded-full border border-cyan-700 px-3 py-1 text-[11px] text-primary disabled:opacity-50">
+                                                        {q}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
                                         <div className="flex flex-wrap gap-1.5">
                                             {SUGGESTED.map((q) => (
                                                 <button
                                                     key={q}
                                                     type="button"
+                                                    disabled={askLoading}
                                                     onClick={() => { setQuestion(q); void runAsk(q); }}
-                                                    className="rounded-full border border-slate-700 bg-[#0a1830] px-3 py-1 text-[11px] text-slate-300 transition-all duration-200 hover:-translate-y-[1px] hover:border-cyan-500 hover:text-cyan-200"
+                                                    className="rounded-full border border-border bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-all duration-200 hover:-translate-y-[1px] hover:border-cyan-500 hover:text-primary"
                                                 >
                                                     {q}
                                                 </button>
                                             ))}
                                         </div>
-                                    </div>
+                                    </div>}
                                 </div>
 
                                 {askError && (
-                                    <div className="flex items-center gap-2 rounded-xl border border-red-800/60 bg-red-900/20 px-3 py-2 text-xs text-red-200">
+                                    <div role="alert" className="ask-error flex items-center gap-2 rounded-xl border border-red-800/60 bg-rose-50 px-3 py-2 text-xs text-wind-alarm">
                                         <span aria-hidden="true">⚠️</span>{askError}
                                     </div>
                                 )}
 
                                 {/* Answer */}
                                 {askResult && (
-                                    <div className="rounded-2xl border border-slate-700/70 bg-[#081226] p-4 shadow-[0_14px_36px_rgba(4,16,32,0.5)]">
+                                    <div ref={askThreadRef} role="log" aria-label="Conversation" aria-live="polite" className="ask-thread rounded-2xl p-4">
+                                        {askConversation.slice(0, -1).map((entry, i) => (
+                                            <div className="ask-turn" key={`${entry.result.generatedAt}-${i}`}>
+                                                <p className="ask-user-message">{entry.question}</p>
+                                                <div className="ask-previous-answer">
+                                                    <strong>✦ Wind assistant</strong>
+                                                    <span className="ask-source">{sourceLabel(entry.result.source)}</span>
+                                                    {entry.result.fallbackReason === "fabric-iq-unavailable" && <p className="ask-fallback">Fabric IQ unavailable · operational fallback, not a Power BI result.</p>}
+                                                    <p className="ask-answer-text">{entry.result.summary}</p>
+                                                    {entry.result.evidence && entry.result.evidence.length > 0 && (
+                                                        <ul>{entry.result.evidence.slice(0, 3).map((ev, j) => <li key={`${ev}-${j}`}>{ev}</li>)}</ul>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        ))}
+                                        <p className="ask-user-message">{askConversation[askConversation.length - 1]?.question}</p>
                                         <div className="flex flex-wrap items-center gap-2">
                                             <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-lg">🤖</span>
-                                            <span className="text-sm font-semibold text-slate-100">Answer</span>
+                                            <span className="text-sm font-semibold text-foreground">Wind assistant</span>
                                             <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                                                {askResult.source !== "local" && (
-                                                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${askResult.source === "fabriciq" ? "bg-emerald-500/15 text-emerald-300" : "bg-cyan-500/15 text-cyan-300"}`}>
-                                                        {sourceLabel(askResult.source)}
-                                                    </span>
-                                                )}
+                                                <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-primary">
+                                                    {sourceLabel(askResult.source)}
+                                                </span>
                                                 {typeof askResult.confidence === "number" && (
-                                                    <span className="rounded-full bg-slate-700/50 px-2 py-0.5 text-[10px] font-medium text-slate-200">{Math.round(askResult.confidence * 100)}% sure</span>
+                                                    <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground">{Math.round(askResult.confidence * 100)}% sure</span>
                                                 )}
-                                                {askResult.cacheHit && <span className="rounded-full bg-slate-700/50 px-2 py-0.5 text-[10px] text-slate-300">cached</span>}
+                                                {askResult.cacheHit && <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] text-muted-foreground">cached</span>}
                                             </div>
                                         </div>
-                                        <p className="mt-3 text-base leading-relaxed text-slate-100">{askResult.summary}</p>
+                                        {askResult.fallbackReason === "fabric-iq-unavailable" && (
+                                            <p className="mt-2 text-xs text-wind-warning">Fabric IQ is unavailable. Showing an operational fallback, not a Power BI result.</p>
+                                        )}
+                                        <p className="ask-answer-text mt-3 text-base leading-relaxed text-foreground">{askResult.summary}</p>
                                         {askResult.evidence && askResult.evidence.length > 0 && (
-                                            <ul className="mt-3 space-y-1 text-xs text-slate-400">
+                                            <ul className="mt-3 space-y-1 text-xs text-muted-foreground">
                                                 {askResult.evidence.slice(0, 3).map((ev, i) => (
-                                                    <li key={`${ev}-${i}`} className="flex items-start gap-1.5"><span aria-hidden="true" className="text-cyan-400">•</span>{ev}</li>
+                                                    <li key={`${ev}-${i}`} className="flex items-start gap-1.5"><span aria-hidden="true" className="text-primary">•</span>{ev}</li>
                                                 ))}
                                             </ul>
                                         )}
-                                        <div className="mt-3 rounded-lg border border-slate-800 bg-[#0c1a2e] p-3">
-                                            <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-500">
-                                                <span>Fleet snapshot</span>
+                                        <div className="mt-3 rounded-lg border border-border bg-muted p-3">
+                                            <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-muted-foreground">
+                                                <span>Dashboard snapshot · not answer evidence</span>
                                                 <span>{visibleTurbines.length} turbines</span>
                                             </div>
                                             <HealthBar healthy={healthy} warning={warnings} alarm={alarms} />
-                                            <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] text-slate-400">
+                                            <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] text-muted-foreground">
                                                 <span className="flex items-center gap-1"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: STATUS_COLORS.healthy }} />{healthy} healthy</span>
                                                 <span className="flex items-center gap-1"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: STATUS_COLORS.warning }} />{warnings} warning</span>
                                                 <span className="flex items-center gap-1"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: STATUS_COLORS.alarm }} />{alarms} alarm</span>
                                             </div>
                                         </div>
-                                        <p className="mt-2 text-[10px] text-slate-500">Answered {new Date(askResult.generatedAt).toLocaleTimeString()}</p>
+                                        <p className="mt-2 text-[10px] text-muted-foreground">Answered {new Date(askResult.generatedAt).toLocaleTimeString()}</p>
                                     </div>
                                 )}
 
                                 {/* Suggested next steps */}
                                 {(askResult || runHistory.length > 0 || demoRunLog.length > 0) && (
-                                    <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-4">
-                                        <p className="flex items-center gap-1.5 text-sm font-semibold text-cyan-200"><span aria-hidden="true">🧭</span>Suggested next steps</p>
-                                        <p className="mt-0.5 text-xs text-slate-400">Dive into analytics, compile the mission, or jump back to the fleet.</p>
+                                    <div className="ask-next rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-4">
+                                        <p className="flex items-center gap-1.5 text-sm font-semibold text-primary"><span aria-hidden="true">🧭</span>Suggested next steps</p>
+                                        <p className="mt-0.5 text-xs text-muted-foreground">Dive into analytics, compile the mission, or jump back to the fleet.</p>
                                         <div className="mt-3 flex flex-wrap items-center gap-2">
                                             <button
                                                 type="button"
                                                 onClick={handleOpenMissionReport}
-                                                className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(6,182,212,0.35)] transition-all duration-200 hover:-translate-y-[1px] hover:bg-cyan-500"
+                                                className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(6,182,212,0.35)] transition-all duration-200 hover:-translate-y-[1px] hover:bg-primary/90"
                                             >
                                                 <span aria-hidden="true">📄</span>Open mission report
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => setView("analytics")}
-                                                className="flex items-center gap-1.5 rounded-lg border border-cyan-600/50 bg-cyan-900/25 px-3 py-1.5 text-xs font-medium text-cyan-100 transition-all duration-200 hover:-translate-y-[1px] hover:border-cyan-400 hover:text-white"
+                                                className="flex items-center gap-1.5 rounded-lg border border-cyan-600/50 bg-accent px-3 py-1.5 text-xs font-medium text-primary transition-all duration-200 hover:-translate-y-[1px] hover:border-cyan-400 hover:text-primary"
                                             >
                                                 <span aria-hidden="true">📊</span>Go to Analytics
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => setView("map")}
-                                                className="flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#0a1830] px-3 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-cyan-500/60 hover:text-white"
+                                                className="flex items-center gap-1.5 rounded-lg border border-input bg-secondary px-3 py-1.5 text-xs font-medium text-foreground transition-all duration-200 hover:border-cyan-500/60 hover:text-primary"
                                             >
                                                 <span aria-hidden="true">🗺</span>Back to fleet map
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => setView("operations")}
-                                                className="flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#0a1830] px-3 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-cyan-500/60 hover:text-white"
+                                                className="flex items-center gap-1.5 rounded-lg border border-input bg-secondary px-3 py-1.5 text-xs font-medium text-foreground transition-all duration-200 hover:border-cyan-500/60 hover:text-primary"
                                             >
                                                 <span aria-hidden="true">🛠</span>Open operations
                                             </button>
@@ -5288,27 +5459,31 @@ function App() {
                                 )}
 
                                 {/* Advanced: connection test + diagnostics (tucked away) */}
-                                <details className="group rounded-2xl border border-slate-800/80 bg-[#071424]/60 px-4 py-3 text-slate-300">
-                                    <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-slate-400 marker:hidden">
+                                <details className="ask-diagnostics group rounded-2xl border border-border bg-muted/60 px-4 py-3 text-muted-foreground">
+                                    <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground marker:hidden">
                                         <span aria-hidden="true" className="transition-transform group-open:rotate-90">▸</span>
                                         <span aria-hidden="true">🔧</span>Advanced · connection &amp; diagnostics
                                     </summary>
                                     <div className="mt-3 space-y-3">
-                                        <p className="text-[11px] text-slate-500">
-                                            {isDataAgentConfigured()
+                                        <p className="text-[11px] text-muted-foreground">
+                                            {isLocalDemoMode()
+                                                ? "Local demo mode: synthetic telemetry only; no Fabric IQ or Data Agent requests are sent."
+                                                : fabricIqUrl()
+                                                ? "Analytics questions go to the Power BI gateway. Quick operational questions stay on the dashboard."
+                                                : isDataAgentConfigured()
                                                 ? "Routed to the deployed Fabric Data Agent (Lakehouse/Eventhouse), with a local fallback."
-                                                : "Answered by a deterministic in-browser engine grounded in simulated telemetry, ontology sites, and dispatch-note history. Set VITE_DATA_AGENT_URL to route to a real Fabric Data Agent."}
+                                                : "Deterministic answers use the current telemetry snapshot and available Rayfin app data, not Fabric IQ. Configure VITE_FABRIC_IQ_URL for Power BI answers."}
                                         </p>
                                         <button
                                             type="button"
                                             onClick={() => void runAgentConnectionCheck()}
-                                            disabled={agentCheckLoading}
-                                            className="flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#0a1830] px-3 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-cyan-500 hover:text-cyan-200 disabled:opacity-50"
+                                            disabled={agentCheckLoading || isLocalDemoMode() || !isDataAgentConfigured() || Boolean(fabricIqUrl())}
+                                            className="flex items-center gap-1.5 rounded-lg border border-input bg-secondary px-3 py-1.5 text-xs font-medium text-foreground transition-all duration-200 hover:border-cyan-500 hover:text-primary disabled:opacity-50"
                                         >
                                             <span aria-hidden="true">🔌</span>{agentCheckLoading ? "Testing…" : "Test Data Agent"}
                                         </button>
                                         {agentCheckResult && (
-                                            <div className={`rounded-lg border p-2 text-xs ${agentCheckResult.ok ? "border-emerald-700/70 bg-emerald-900/20 text-emerald-200" : "border-red-800/70 bg-red-900/20 text-red-200"}`}>
+                                            <div className={`rounded-lg border p-2 text-xs ${agentCheckResult.ok ? "border-emerald-700/70 bg-emerald-100 text-wind-healthy" : "border-red-800/70 bg-rose-50 text-wind-alarm"}`}>
                                                 <p className="font-medium">{agentCheckResult.message}</p>
                                                 <div className="mt-1 flex flex-wrap gap-3 text-[11px] opacity-90">
                                                     <span>Mode: {agentCheckResult.mode.toUpperCase()}</span>
@@ -5324,15 +5499,15 @@ function App() {
                                                 )}
                                             </div>
                                         )}
-                                        {askResult?.queryText && <p className="text-[11px] text-slate-500">Trace: {askResult.queryText}</p>}
+                                        {askResult?.queryText && <p className="text-[11px] text-muted-foreground">Trace: {askResult.queryText}</p>}
                                         {askHistory.length > 0 && (
                                             <div>
-                                                <p className="mb-2 text-[11px] font-medium text-slate-400">Recent questions</p>
+                                                <p className="mb-2 text-[11px] font-medium text-muted-foreground">Recent questions</p>
                                                 <div className="space-y-1.5">
                                                     {askHistory.map((h, i) => (
-                                                        <div key={`${h.at}-${i}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1 text-[11px] last:border-b-0 last:pb-0">
-                                                            <span className="truncate text-slate-400" title={h.question}>{h.question}</span>
-                                                            <span className="flex items-center gap-2 text-slate-500">
+                                                        <div key={`${h.at}-${i}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1 text-[11px] last:border-b-0 last:pb-0">
+                                                            <span className="truncate text-muted-foreground" title={h.question}>{h.question}</span>
+                                                            <span className="flex items-center gap-2 text-muted-foreground">
                                                                 <span>{sourceLabel(h.source)}</span>
                                                                 {h.source === "fabriciq" && h.transport && <span>{h.transport.toUpperCase()}</span>}
                                                                 {h.fallbackReason && <span>fallback:{h.fallbackReason}</span>}
@@ -5354,22 +5529,22 @@ function App() {
 
             {reportModal && (
                 <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/60 p-4" onClick={() => setReportModal(null)}>
-                    <div role="dialog" aria-modal="true" aria-label="Mission report" className="flex max-h-[92vh] w-[min(94vw,720px)] flex-col overflow-hidden rounded-2xl border border-cyan-500/40 bg-[#0a1526] shadow-[0_24px_70px_rgba(0,0,0,0.7)]" onClick={(e) => e.stopPropagation()}>
+                    <div role="dialog" aria-modal="true" aria-label="Mission report" className="flex max-h-[92vh] w-[min(94vw,720px)] flex-col overflow-hidden rounded-2xl border border-cyan-500/40 bg-card shadow-[0_24px_70px_rgba(0,0,0,0.7)]" onClick={(e) => e.stopPropagation()}>
                         <div className="relative border-b border-cyan-500/20 bg-gradient-to-br from-cyan-500/12 via-transparent to-transparent px-5 py-4">
                             <div className="flex items-start justify-between gap-3">
                                 <div className="flex items-center gap-3">
                                     <span aria-hidden="true" className="flex h-11 w-11 items-center justify-center rounded-xl bg-cyan-500/15 text-2xl">📄</span>
                                     <div>
-                                        <p className="text-[11px] uppercase tracking-[0.18em] text-cyan-300">Guided mission report</p>
-                                        <h2 className="text-lg font-semibold text-slate-100">{reportModal.turbineId} · {reportModal.siteName}</h2>
+                                        <p className="text-[11px] uppercase tracking-[0.18em] text-primary">Guided mission report</p>
+                                        <h2 className="text-lg font-semibold text-foreground">{reportModal.turbineId} · {reportModal.siteName}</h2>
                                     </div>
                                 </div>
-                                <button type="button" onClick={() => setReportModal(null)} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100" aria-label="Close report">✕</button>
+                                <button type="button" onClick={() => setReportModal(null)} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground" aria-label="Close report">✕</button>
                             </div>
                             <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
-                                <span className={`rounded-full px-2.5 py-1 font-semibold ${reportModal.challengeVerdict === "ready" ? "bg-emerald-500/15 text-emerald-300" : reportModal.challengeVerdict === "watch" ? "bg-amber-500/15 text-amber-300" : "bg-rose-500/15 text-rose-300"}`}>{reportModal.challengeVerdict.toUpperCase()} · {reportModal.challengeScore}%</span>
-                                <span className="rounded-full bg-slate-700/50 px-2.5 py-1 text-slate-200">Dispatch quality {reportModal.dispatchQualityScore}%</span>
-                                <span className="rounded-full bg-slate-700/50 px-2.5 py-1 text-slate-200">{reportModal.stepCount} steps · {(reportModal.durationMs / 1000).toFixed(1)}s</span>
+                                <span className={`rounded-full px-2.5 py-1 font-semibold ${reportModal.challengeVerdict === "ready" ? "bg-emerald-500/15 text-wind-healthy" : reportModal.challengeVerdict === "watch" ? "bg-amber-500/15 text-wind-warning" : "bg-rose-500/15 text-wind-alarm"}`}>{reportModal.challengeVerdict.toUpperCase()} · {reportModal.challengeScore}%</span>
+                                <span className="rounded-full bg-secondary px-2.5 py-1 text-foreground">Dispatch quality {reportModal.dispatchQualityScore}%</span>
+                                <span className="rounded-full bg-secondary px-2.5 py-1 text-foreground">{reportModal.stepCount} steps · {(reportModal.durationMs / 1000).toFixed(1)}s</span>
                             </div>
                         </div>
                         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
@@ -5382,31 +5557,31 @@ function App() {
                                     { label: "Responder", value: reportModal.responder },
                                     { label: "Outcome", value: reportModal.outcome },
                                 ].map((s) => (
-                                    <div key={s.label} className="rounded-lg border border-slate-800 bg-[#0c1a2e] px-3 py-2">
-                                        <p className="text-[10px] uppercase tracking-wide text-slate-500">{s.label}</p>
-                                        <p className="mt-0.5 truncate text-sm font-medium text-slate-100" title={s.value}>{s.value}</p>
+                                    <div key={s.label} className="rounded-lg border border-border bg-muted px-3 py-2">
+                                        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{s.label}</p>
+                                        <p className="mt-0.5 truncate text-sm font-medium text-foreground" title={s.value}>{s.value}</p>
                                     </div>
                                 ))}
                             </div>
                             <div>
-                                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Mission timeline</p>
+                                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Mission timeline</p>
                                 <ol className="space-y-2">
                                     {reportModal.events.map((ev, i) => (
                                         <li key={`${ev.step}-${ev.at}-${i}`} className="flex gap-3">
-                                            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-500/20 text-[10px] font-semibold text-cyan-200">{i + 1}</span>
+                                            <span aria-hidden="true" className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-500/20 text-[10px] font-semibold text-primary">{i + 1}</span>
                                             <div className="min-w-0">
-                                                <p className="text-xs font-medium capitalize text-slate-200">{ev.step}</p>
-                                                {ev.detail && <p className="text-[11px] text-slate-400">{ev.detail}</p>}
-                                                <p className="text-[10px] text-slate-500">{new Date(ev.at).toLocaleTimeString()}</p>
+                                                <p className="text-xs font-medium capitalize text-foreground">{ev.step}</p>
+                                                {ev.detail && <p className="text-[11px] text-muted-foreground">{ev.detail}</p>}
+                                                <p className="text-[10px] text-muted-foreground">{new Date(ev.at).toLocaleTimeString()}</p>
                                             </div>
                                         </li>
                                     ))}
                                 </ol>
                             </div>
                         </div>
-                        <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-[#0a1526] px-5 py-3">
-                            <button type="button" onClick={() => setReportModal(null)} className="rounded-lg border border-slate-600 bg-[#0a1830] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white">Close</button>
-                            <button type="button" onClick={handleDownloadMissionReport} className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"><span aria-hidden="true">⬇️</span>Download JSON</button>
+                        <div className="flex items-center justify-end gap-2 border-t border-border bg-card px-5 py-3">
+                            <button type="button" onClick={() => setReportModal(null)} className="rounded-lg border border-input bg-secondary px-3 py-1.5 text-xs font-medium text-foreground hover:border-cyan-500/60 hover:text-primary">Close</button>
+                            <button type="button" onClick={handleDownloadMissionReport} className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90"><span aria-hidden="true">⬇️</span>Download JSON</button>
                         </div>
                     </div>
                 </div>
@@ -5414,51 +5589,51 @@ function App() {
 
             {detailOpen && selected && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setDetailOpen(false)}>
-                    <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#07142a] p-5 shadow-[0_24px_70px_rgba(0,0,0,0.6)]" onClick={(e) => e.stopPropagation()}>
+                    <div className="w-full max-w-lg rounded-xl border border-border bg-card p-5 text-foreground shadow-[0_24px_70px_rgba(0,0,0,0.6)]" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-start justify-between">
                             <div>
-                                <p className="text-[11px] uppercase tracking-wide text-cyan-300">Turbine detail</p>
+                                <p className="text-[11px] uppercase tracking-wide text-primary">Turbine detail</p>
                                 <h2 className="text-xl font-semibold">{selected.id}</h2>
-                                <p className="text-sm text-slate-400">{selected.siteName} · {selected.latitude.toFixed(2)}, {selected.longitude.toFixed(2)}</p>
+                                <p className="text-sm text-muted-foreground">{selected.siteName} · {selected.latitude.toFixed(2)}, {selected.longitude.toFixed(2)}</p>
                             </div>
-                            <button type="button" onClick={() => setDetailOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">✕</button>
+                            <button type="button" onClick={() => setDetailOpen(false)} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground">✕</button>
                         </div>
 
                         <span
                             className="mt-2 inline-block rounded-full px-2 py-0.5 text-xs font-medium"
-                            style={{ backgroundColor: `${STATUS_COLORS[selected.status]}22`, color: STATUS_COLORS[selected.status] }}
+                            style={{ backgroundColor: `${STATUS_COLORS[selected.status]}22`, color: STATUS_TEXT_COLORS[selected.status] }}
                         >
                             {selected.status.toUpperCase()}
                         </span>
 
-                        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm text-slate-300">
-                            <div className="flex justify-between"><dt className="text-slate-400">Power</dt><dd>{selected.powerKw.toLocaleString()} kW</dd></div>
-                            <div className="flex justify-between"><dt className="text-slate-400">Wind</dt><dd>{selected.windMs} m/s</dd></div>
-                            <div className="flex justify-between"><dt className="text-slate-400">Nacelle temp</dt><dd>{selected.nacelleTempC} °C</dd></div>
-                            <div className="flex justify-between"><dt className="text-slate-400">Vibration</dt><dd>{selected.vibrationMmS} mm/s</dd></div>
+                        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm text-muted-foreground">
+                            <div className="flex justify-between"><dt className="text-muted-foreground">Power</dt><dd>{selected.powerKw.toLocaleString()} kW</dd></div>
+                            <div className="flex justify-between"><dt className="text-muted-foreground">Wind</dt><dd>{selected.windMs} m/s</dd></div>
+                            <div className="flex justify-between"><dt className="text-muted-foreground">Nacelle temp</dt><dd>{selected.nacelleTempC} °C</dd></div>
+                            <div className="flex justify-between"><dt className="text-muted-foreground">Vibration</dt><dd>{selected.vibrationMmS} mm/s</dd></div>
                         </dl>
 
                         <div className="mt-3">
                             <div className="mb-1 flex items-center justify-between gap-2">
-                                <p className="text-xs text-slate-400">Power trend (live)</p>
-                                <div className="flex overflow-hidden rounded border border-slate-700 text-[10px]">
+                                <p className="text-xs text-muted-foreground">Power trend (live)</p>
+                                <div className="flex overflow-hidden rounded border border-border text-[10px]">
                                     {HISTORY_WINDOWS.map((window) => (
-                                        <button key={window} type="button" onClick={() => setHistoryWindow(window)} className={`px-2 py-1 ${historyWindow === window ? "bg-cyan-600 text-white" : "bg-[#08142a] text-slate-300"}`}>
+                                        <button key={window} type="button" onClick={() => setHistoryWindow(window)} className={`px-2 py-1 ${historyWindow === window ? "bg-primary text-white" : "bg-card text-muted-foreground"}`}>
                                             {window}
                                         </button>
                                     ))}
                                 </div>
                             </div>
-                            <Sparkline values={powerHistory} color={STATUS_COLORS[selected.status]} forecast={fc} />
+                            <Sparkline values={powerHistory} color={STATUS_TEXT_COLORS[selected.status]} forecast={fc} />
                         </div>
-                        <div className="mt-2 flex items-center justify-between rounded border border-cyan-900/60 bg-[#06182f] px-3 py-1.5 text-xs">
-                            <span className="text-slate-400">Forecast (+{forecastHorizon} ticks)</span>
-                            <span className="font-semibold text-cyan-200">{forecast.toLocaleString()} kW</span>
+                        <div className="mt-2 flex items-center justify-between rounded border border-cyan-900/60 bg-secondary px-3 py-1.5 text-xs">
+                            <span className="text-muted-foreground">Forecast (+{forecastHorizon} ticks)</span>
+                            <span className="font-semibold text-primary">{forecast.toLocaleString()} kW</span>
                         </div>
 
                         <div className="mt-4 flex gap-2">
-                            <button type="button" onClick={() => { setView("operations"); setDetailOpen(false); }} className="flex-1 rounded bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500">Open in Operations</button>
-                            <button type="button" onClick={() => { setView("analytics"); setDetailOpen(false); }} className="flex-1 rounded bg-slate-700 px-3 py-2 text-sm font-medium text-white hover:bg-slate-600">View analytics</button>
+                            <button type="button" onClick={() => { setView("operations"); setDetailOpen(false); }} className="flex-1 rounded bg-wind-healthy px-3 py-2 text-sm font-medium text-white hover:bg-wind-healthy/90">Open in Operations</button>
+                            <button type="button" onClick={() => { setView("analytics"); setDetailOpen(false); }} className="flex-1 rounded bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary/90">View analytics</button>
                         </div>
                     </div>
                 </div>
@@ -5466,60 +5641,60 @@ function App() {
 
             {techPopupOpen && techPopupResponder && (
                 <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm" onClick={() => setTechPopupOpen(false)}>
-                    <div className="flex w-[min(94vw,940px)] max-h-[92vh] flex-col overflow-hidden rounded-2xl border border-cyan-500/40 bg-[#07142a] shadow-[0_30px_90px_rgba(0,0,0,0.72)]" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex w-[min(94vw,940px)] max-h-[92vh] flex-col overflow-hidden rounded-2xl border border-cyan-500/40 bg-card text-foreground shadow-[0_30px_90px_rgba(0,0,0,0.72)]" onClick={(e) => e.stopPropagation()}>
                         {/* Hero header */}
                         <div className="relative shrink-0 overflow-hidden">
                             <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_-30%,rgba(6,182,212,0.38),transparent_58%),radial-gradient(circle_at_92%_130%,rgba(16,185,129,0.28),transparent_52%)]" />
-                            <button type="button" onClick={() => setTechPopupOpen(false)} className="absolute right-3 top-3 z-10 rounded-full bg-black/30 p-1.5 text-slate-300 hover:bg-black/50 hover:text-white" aria-label="Close">✕</button>
+                            <button type="button" onClick={() => setTechPopupOpen(false)} className="absolute right-3 top-3 z-10 rounded-full border border-input bg-card p-1.5 text-foreground hover:bg-accent" aria-label="Close">✕</button>
                             <div className="relative flex flex-col items-center gap-5 p-6 text-center sm:flex-row sm:items-center sm:text-left">
                                 <div className="relative shrink-0">
                                     <div className="rounded-3xl bg-gradient-to-br from-cyan-400/70 via-cyan-300/30 to-emerald-400/50 p-[3px] shadow-[0_16px_40px_rgba(6,182,212,0.35)]">
                                         <img src={techPopupResponder.photo} alt={`${techPopupResponder.name} portrait`} className="h-36 w-36 rounded-3xl object-cover sm:h-40 sm:w-40" />
                                     </div>
-                                    <span className={`absolute -bottom-1 right-2 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow ${techPopupResponder.onCall ? "bg-emerald-500 text-emerald-950" : "bg-slate-600 text-slate-100"}`}>
+                                    <span className={`absolute -bottom-1 right-2 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow ${techPopupResponder.onCall ? "bg-emerald-100 text-wind-healthy" : "bg-secondary text-foreground"}`}>
                                         <span className="h-1.5 w-1.5 rounded-full bg-current" />{techPopupResponder.onCall ? "On-call" : "Standby"}
                                     </span>
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-300">Technician Profile</p>
-                                    <h3 className="mt-0.5 text-3xl font-bold leading-tight text-white">{techPopupResponder.name}</h3>
-                                    <p className="mt-1 text-sm text-slate-300">{techPopupResponder.role}</p>
-                                    <p className="text-xs text-slate-400">ETA {techPopupResponder.etaMin} min · {techPopupResponder.shift} shift · {techPopupResponder.currentLoad} active tasks</p>
+                                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-primary">Technician Profile</p>
+                                    <h3 className="mt-0.5 text-3xl font-bold leading-tight text-foreground">{techPopupResponder.name}</h3>
+                                    <p className="mt-1 text-sm text-muted-foreground">{techPopupResponder.role}</p>
+                                    <p className="text-xs text-muted-foreground">ETA {techPopupResponder.etaMin} min · {techPopupResponder.shift} shift · {techPopupResponder.currentLoad} active tasks</p>
                                     <div className="mt-3 flex flex-wrap justify-center gap-1.5 sm:justify-start">
-                                        <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-500/30">{techPopupFocusComponent} focus</span>
+                                        <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-wind-warning ring-1 ring-amber-500/30">{techPopupFocusComponent} focus</span>
                                         {techPopupResponder.skills.map((skill) => (
-                                            <span key={`${techPopupResponder.id}-${skill}`} className="rounded-full bg-slate-700/60 px-2.5 py-0.5 text-[11px] text-slate-200 ring-1 ring-slate-600/50">{skill}</span>
+                                            <span key={`${techPopupResponder.id}-${skill}`} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-foreground ring-1 ring-slate-600/50">{skill}</span>
                                         ))}
                                     </div>
                                 </div>
-                                <div className="shrink-0 rounded-2xl border border-cyan-500/30 bg-[#0a1830]/85 px-6 py-4 text-center">
-                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Match</p>
-                                    <p className="text-4xl font-bold text-transparent [background:linear-gradient(90deg,#22d3ee,#34d399)] [background-clip:text] [-webkit-background-clip:text]">{Math.round(techPopupResponder.score)}%</p>
-                                    <p className="text-[10px] text-slate-500">AI-ranked</p>
+                                <div className="shrink-0 rounded-2xl border border-cyan-500/30 bg-secondary/85 px-6 py-4 text-center">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Match</p>
+                                    <p className="text-4xl font-bold text-primary">{Math.round(techPopupResponder.score)}%</p>
+                                    <p className="text-[10px] text-muted-foreground">AI-ranked</p>
                                 </div>
                             </div>
                         </div>
 
                         {/* Body */}
                         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6 pt-2">
-                            <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-4 py-3 text-sm text-slate-200">{incidentStory}</div>
+                            <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-4 py-3 text-sm text-foreground">{incidentStory}</div>
 
                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                <div className="rounded-xl bg-[#0a1830] px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-slate-400">ETA</p><p className="text-lg font-semibold text-slate-100">{techPopupResponder.etaMin}<span className="text-xs text-slate-400"> min</span></p></div>
-                                <div className="rounded-xl bg-[#0a1830] px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-slate-400">Shift</p><p className="text-lg font-semibold capitalize text-slate-100">{techPopupResponder.shift}</p></div>
-                                <div className="rounded-xl bg-[#0a1830] px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-slate-400">Active load</p><p className="text-lg font-semibold text-slate-100">{techPopupResponder.currentLoad}</p></div>
-                                <div className="rounded-xl bg-[#0a1830] px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-slate-400">Coverage</p><p className="text-lg font-semibold text-slate-100">{techPopupResponder.siteCoverage.length}<span className="text-xs text-slate-400"> sites</span></p></div>
+                                <div className="rounded-xl bg-secondary px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">ETA</p><p className="text-lg font-semibold text-foreground">{techPopupResponder.etaMin}<span className="text-xs text-muted-foreground"> min</span></p></div>
+                                <div className="rounded-xl bg-secondary px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Shift</p><p className="text-lg font-semibold capitalize text-foreground">{techPopupResponder.shift}</p></div>
+                                <div className="rounded-xl bg-secondary px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Active load</p><p className="text-lg font-semibold text-foreground">{techPopupResponder.currentLoad}</p></div>
+                                <div className="rounded-xl bg-secondary px-3 py-2.5"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Coverage</p><p className="text-lg font-semibold text-foreground">{techPopupResponder.siteCoverage.length}<span className="text-xs text-muted-foreground"> sites</span></p></div>
                             </div>
 
                             <div>
-                                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Skill confidence</p>
+                                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Skill confidence</p>
                                 <div className="space-y-2">
                                     {(Object.entries(techPopupResponder.confidenceBySkill) as [string, number][]).map(([skill, conf]) => {
                                         const pct = Math.round(conf * 100);
                                         return (
                                             <div key={skill}>
-                                                <div className="flex items-center justify-between text-xs text-slate-300"><span>{skill}</span><span className="font-semibold text-slate-100">{pct}%</span></div>
-                                                <div className="mt-1 h-2 rounded-full bg-slate-800"><div className="h-2 rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400" style={{ width: `${pct}%` }} /></div>
+                                                <div className="flex items-center justify-between text-xs text-muted-foreground"><span>{skill}</span><span className="font-semibold text-foreground">{pct}%</span></div>
+                                                <div className="mt-1 h-2 rounded-full bg-accent"><div className="h-2 rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400" style={{ width: `${pct}%` }} /></div>
                                             </div>
                                         );
                                     })}
@@ -5528,21 +5703,21 @@ function App() {
 
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                 <div>
-                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Site coverage</p>
+                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Site coverage</p>
                                     <div className="flex flex-wrap gap-1.5">
                                         {techPopupResponder.siteCoverage.map((s) => (
-                                            <span key={s} className="rounded-full bg-slate-700/60 px-2.5 py-0.5 text-[11px] text-slate-200 ring-1 ring-slate-600/50">{s}</span>
+                                            <span key={s} className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] text-foreground ring-1 ring-slate-600/50">{s}</span>
                                         ))}
                                     </div>
                                 </div>
                                 <div>
-                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Why matched</p>
-                                    <p className="text-xs leading-5 text-slate-300">{techPopupResponder.reason}</p>
+                                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Why matched</p>
+                                    <p className="text-xs leading-5 text-muted-foreground">{techPopupResponder.reason}</p>
                                 </div>
                             </div>
 
                             <div>
-                                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Field evidence</p>
+                                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Field evidence</p>
                                 <div className="grid grid-cols-2 gap-3">
                                     {matchingEvidence.map((ev) => {
                                         const active = techPopupEvidence?.id === ev.id || selectedEvidence?.id === ev.id;
@@ -5551,12 +5726,12 @@ function App() {
                                                 key={ev.id}
                                                 type="button"
                                                 onClick={() => setSelectedEvidenceId(ev.id)}
-                                                className={`overflow-hidden rounded-xl border text-left transition-all duration-200 ${active ? "border-cyan-500 ring-2 ring-cyan-500/40" : "border-slate-700 hover:border-slate-500"}`}
+                                                className={`overflow-hidden rounded-xl border text-left transition-all duration-200 ${active ? "border-cyan-500 ring-2 ring-cyan-500/40" : "border-border hover:border-slate-500"}`}
                                             >
                                                 <img src={ev.image} alt={ev.label} className="h-24 w-full object-cover" />
                                                 <div className="px-2.5 py-1.5">
-                                                    <p className="truncate text-xs font-medium text-slate-200" title={ev.label}>{ev.label}</p>
-                                                    <p className="text-[10px] uppercase tracking-wide text-slate-500">{ev.component} asset</p>
+                                                    <p className="truncate text-xs font-medium text-foreground" title={ev.label}>{ev.label}</p>
+                                                    <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{ev.component} asset</p>
                                                 </div>
                                             </button>
                                         );
@@ -5566,20 +5741,20 @@ function App() {
                         </div>
 
                         {/* Sticky actions */}
-                        <div className="flex shrink-0 gap-3 border-t border-slate-800 bg-[#06101f] p-4">
+                        <div className="flex shrink-0 gap-3 border-t border-border bg-muted p-4">
                             <button type="button" onClick={() => {
                                 setView("operations");
                                 setTechPopupOpen(false);
                                 setSelectedId(selected.id);
                                 void handleDispatchResponder(techPopupResponder);
-                            }} className="flex-1 rounded-xl bg-gradient-to-r from-cyan-500 to-cyan-600 px-4 py-3 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.4)] transition-all duration-200 hover:-translate-y-[1px] hover:from-cyan-400 hover:to-cyan-500">
+                            }} className="flex-1 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-white shadow-[0_12px_30px_rgba(6,182,212,0.4)] transition-all duration-200 hover:-translate-y-[1px] hover:bg-primary/90">
                                 🚀 Dispatch now
                             </button>
                             <button type="button" onClick={() => {
                                 setView("operations");
                                 setTechPopupOpen(false);
                                 void handleCloseLoop();
-                            }} className="flex-1 rounded-xl border border-emerald-600/60 bg-emerald-900/20 px-4 py-3 text-sm font-semibold text-emerald-200 transition-all duration-200 hover:bg-emerald-900/35">
+                            }} className="flex-1 rounded-xl border border-emerald-600/60 bg-emerald-100 px-4 py-3 text-sm font-semibold text-wind-healthy transition-all duration-200 hover:bg-emerald-200">
                                 ✓ Close the loop
                             </button>
                         </div>

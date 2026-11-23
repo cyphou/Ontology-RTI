@@ -1,41 +1,242 @@
 {
   "reportName": "Wind Fleet Report",
   "domain": "WindTurbine",
-  "$comment": "Theme and logo inherited from deploy/domain-branding.json. Titles are written as questions because this domain is not deployed yet: rewrite them as findings once New-ReportMockup.ps1 has run against a live model.",
+  "$comment": "Farm filters propagate through turbines to power, alerts and maintenance. Dates remain text-typed and the sum of power samples is neither instantaneous power nor energy.",
+  "theme": {
+    "name": "WindTurbineSky",
+    "accent": "#258FC4",
+    "secondary": "#58B8E8",
+    "dataColors": [
+      "#258FC4",
+      "#116B8F",
+      "#35A9DF",
+      "#74C9EE",
+      "#43A6C6",
+      "#5B86A5",
+      "#E5A000",
+      "#C83E4D"
+    ],
+    "foreground": "#153A52",
+    "mutedText": "#58758A",
+    "border": "#D7EAF5",
+    "visualBackground": "#FFFFFF",
+    "pageBackground": "#F2F9FD",
+    "outspace": "#E5F4FB",
+    "good": "#0F766E",
+    "neutral": "#E5A000",
+    "bad": "#C83E4D"
+  },
   "pages": [
     {
       "name": "Fleet output",
-      "storyNote": "Where the installed capacity sits and how much of it the fleet actually converts.",
+      "storyNote": "Wind and power-reading KPIs cover the selected farm or, without a selection, the fleet. The sum of readings is neither instantaneous power nor energy; dates remain text-typed.",
       "visuals": [
-        { "type": "logo", "x": 16, "y": 16, "w": 228, "h": 60, "image": "assets/logos/wind-turbine.png", "plain": true },
-
-        { "type": "card", "title": "Installed capacity (MW)", "x": 16, "y": 92, "w": 300, "h": 128, "measures": ["dimwindfarm[Total Installed Capacity MW]"], "precision": 1, "altText": "Combined nameplate capacity of every wind farm in megawatts." },
-        { "type": "card", "title": "Power output (kW)", "x": 332, "y": 92, "w": 300, "h": 128, "measures": ["factpoweroutput[Total Power Output KW]"], "precision": 2, "altText": "Total recorded power output across the fleet in kilowatts." },
-        { "type": "card", "title": "Average capacity factor", "x": 648, "y": 92, "w": 300, "h": 128, "measures": ["factpoweroutput[Avg Capacity Factor]"], "altText": "Mean share of nameplate capacity actually delivered." },
-        { "type": "textbox", "x": 964, "y": 92, "w": 300, "h": 128, "background": "#FFFFFF", "text": "Capacity is not output", "fontSize": 13, "subtext": "A farm can hold the most megawatts and still convert the least. Read capacity factor alongside installed capacity, never instead of it.", "subFontSize": 9 },
-
-        { "type": "map", "title": "Where the fleet is sited", "x": 16, "y": 236, "w": 616, "h": 468, "category": "dimwindfarm[WindFarmName]", "latitude": "dimwindfarm[Latitude]", "longitude": "dimwindfarm[Longitude]", "measures": ["dimwindfarm[Total Installed Capacity MW]"], "altText": "World map with a bubble per wind farm, sized by installed capacity in megawatts." },
-
-        { "type": "bar", "title": "Which farms hold the rated capacity", "x": 648, "y": 236, "w": 616, "h": 248, "category": "dimwindfarm[WindFarmName]", "measures": ["dimturbine[Total Rated Capacity KW]"], "sort": "desc", "altText": "Combined turbine rated capacity for each wind farm, sorted from most to least." },
-        { "type": "bar", "title": "How blade inventory spreads across farms", "x": 648, "y": 500, "w": 616, "h": 204, "category": "dimwindfarm[WindFarmName]", "measures": ["dimblade[Blade Count]"], "sort": "desc", "altText": "Installed blade count for each wind farm, sorted from most to least." }
+        {
+          "type": "logo",
+          "x": 16,
+          "y": 16,
+          "w": 228,
+          "h": 60,
+          "image": "assets/logos/wind-turbine.png",
+          "plain": true
+        },
+        {
+          "type": "textbox",
+          "x": 260,
+          "y": 16,
+          "w": 1004,
+          "h": 60,
+          "background": "#176F9B",
+          "text": "Capacité installée, vent moyen et production mesurée",
+          "color": "#FFFFFF",
+          "fontSize": 18
+        },
+        {
+          "type": "card",
+          "title": "Installed capacity (MW)",
+          "x": 16,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["dimwindfarm[Total Installed Capacity MW]"],
+          "precision": 1,
+          "altText": "Capacité installée totale de la flotte en mégawatts."
+        },
+        {
+          "type": "card",
+          "title": "Somme des relevés (kW)",
+          "x": 332,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factpoweroutput[Total Power Output KW]"],
+          "precision": 0,
+          "altText": "Somme des relevés ponctuels en kilowatts. Ce résultat ne représente ni une puissance instantanée ni une énergie."
+        },
+        {
+          "type": "card",
+          "title": "Average capacity factor",
+          "x": 648,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factpoweroutput[Avg Capacity Factor]"],
+          "altText": "Facteur de capacité moyen de la flotte."
+        },
+        {
+          "type": "card",
+          "title": "Average wind speed (m/s)",
+          "x": 964,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factpoweroutput[Avg Wind Speed Ms]"],
+          "precision": 1,
+          "altText": "Vitesse moyenne du vent mesurée sur l'ensemble de la flotte, en mètres par seconde."
+        },
+        {
+          "type": "map",
+          "title": "Localisation et capacité des parcs",
+          "x": 16,
+          "y": 236,
+          "w": 616,
+          "h": 216,
+          "category": "dimwindfarm[WindFarmName]",
+          "latitude": "dimwindfarm[Latitude]",
+          "longitude": "dimwindfarm[Longitude]",
+          "measures": ["dimwindfarm[Total Installed Capacity MW]"],
+          "altText": "Carte des parcs éoliens, avec des bulles dimensionnées selon la capacité installée en mégawatts."
+        },
+        {
+          "type": "bar",
+          "title": "Capacité installée par parc",
+          "x": 648,
+          "y": 236,
+          "w": 616,
+          "h": 216,
+          "category": "dimwindfarm[WindFarmName]",
+          "measures": ["dimwindfarm[Total Installed Capacity MW]"],
+          "sort": "desc",
+          "altText": "Classement décroissant de la capacité installée pour chaque parc."
+        },
+        {
+          "type": "table",
+          "title": "Détail des parcs",
+          "x": 16,
+          "y": 468,
+          "w": 1248,
+          "h": 204,
+          "columns": ["dimwindfarm[WindFarmName]"],
+          "measures": ["dimturbine[Turbine Count]", "dimwindfarm[Total Installed Capacity MW]"],
+          "sort": "desc",
+          "fontSize": 10,
+          "altText": "Nombre de turbines et capacité installée, agrégés par parc."
+        }
       ]
     },
     {
       "name": "Reliability",
-      "storyNote": "What the fleet costs to keep turning, and which turbines absorb that cost.",
+      "storyNote": "Alertes et maintenance sont présentées séparément : le modèle ne permet pas de filtrage croisé fiable entre ces faits.",
       "visuals": [
-        { "type": "logo", "x": 16, "y": 16, "w": 228, "h": 60, "image": "assets/logos/wind-turbine.png", "plain": true },
-
-        { "type": "card", "title": "Critical alerts", "x": 16, "y": 92, "w": 300, "h": 128, "measures": ["factalert[Critical Alert Count]"], "altText": "Number of alerts raised at critical severity." },
-        { "type": "card", "title": "Maintenance cost", "x": 332, "y": 92, "w": 300, "h": 128, "measures": ["factmaintenanceevent[Total Maintenance Cost]"], "precision": 2, "altText": "Total maintenance spend across all maintenance events." },
-        { "type": "card", "title": "Average duration (hours)", "x": 648, "y": 92, "w": 300, "h": 128, "measures": ["factmaintenanceevent[Avg Maintenance Duration Hours]"], "altText": "Mean hours spent on a maintenance event." },
-        { "type": "textbox", "x": 964, "y": 92, "w": 300, "h": 128, "background": "#FFFFFF", "text": "Few turbines, most cost", "fontSize": 13, "subtext": "Maintenance spend usually concentrates on a handful of turbines. Those are the candidates for condition monitoring, not the fleet average.", "subFontSize": 9 },
-
-        { "type": "bar", "title": "Which certification levels absorb the maintenance cost", "x": 16, "y": 236, "w": 616, "h": 248, "category": "dimtechnician[CertificationLevel]", "measures": ["factmaintenanceevent[Total Maintenance Cost]"], "sort": "desc", "altText": "Maintenance cost grouped by the certification level of the technician who performed the work." },
-        { "type": "bar", "title": "Which sensor types raise the alerts", "x": 648, "y": 236, "w": 616, "h": 248, "category": "dimsensor[SensorType]", "measures": ["factalert[Alert Count]"], "sort": "desc", "altText": "Alert count by sensor type, sorted from most to least." },
-
-        { "type": "bar", "title": "Who performs the maintenance", "x": 16, "y": 500, "w": 616, "h": 204, "category": "dimtechnician[CertificationLevel]", "measures": ["factmaintenanceevent[Maintenance Event Count]"], "sort": "desc", "altText": "Maintenance event count grouped by technician certification level." },
-        { "type": "table", "title": "Technician workload", "x": 648, "y": 500, "w": 616, "h": 204, "columns": ["dimtechnician[TechnicianName]", "dimtechnician[CertificationLevel]"], "measures": ["factmaintenanceevent[Maintenance Event Count]", "factmaintenanceevent[Total Maintenance Cost]"], "sort": "desc", "fontSize": 9, "altText": "Maintenance event count and cost for every technician, with their certification level." }
+        {
+          "type": "logo",
+          "x": 16,
+          "y": 16,
+          "w": 228,
+          "h": 60,
+          "image": "assets/logos/wind-turbine.png",
+          "plain": true
+        },
+        {
+          "type": "textbox",
+          "x": 260,
+          "y": 16,
+          "w": 1004,
+          "h": 60,
+          "background": "#176F9B",
+          "text": "Alertes et maintenance : effort opérationnel de la flotte",
+          "color": "#FFFFFF",
+          "fontSize": 18
+        },
+        {
+          "type": "card",
+          "title": "Critical alerts",
+          "x": 16,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factalert[Critical Alert Count]"],
+          "altText": "Nombre d'alertes de sévérité critique."
+        },
+        {
+          "type": "card",
+          "title": "Total alerts",
+          "x": 332,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factalert[Alert Count]"],
+          "altText": "Nombre total d'alertes enregistrées."
+        },
+        {
+          "type": "card",
+          "title": "Maintenance cost",
+          "x": 648,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factmaintenanceevent[Total Maintenance Cost]"],
+          "precision": 0,
+          "altText": "Coût total de maintenance sur l'ensemble des interventions."
+        },
+        {
+          "type": "card",
+          "title": "Average duration (hours)",
+          "x": 964,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factmaintenanceevent[Avg Maintenance Duration Hours]"],
+          "precision": 1,
+          "altText": "Durée moyenne d'une intervention de maintenance, en heures."
+        },
+        {
+          "type": "bar",
+          "title": "Alertes par type de capteur",
+          "x": 16,
+          "y": 236,
+          "w": 616,
+          "h": 216,
+          "category": "dimsensor[SensorType]",
+          "measures": ["factalert[Alert Count]"],
+          "sort": "desc",
+          "altText": "Nombre d'alertes par type de capteur, classé par ordre décroissant."
+        },
+        {
+          "type": "bar",
+          "title": "Coût par type d'intervention",
+          "x": 648,
+          "y": 236,
+          "w": 616,
+          "h": 216,
+          "category": "factmaintenanceevent[EventType]",
+          "measures": ["factmaintenanceevent[Total Maintenance Cost]"],
+          "sort": "desc",
+          "altText": "Coût total de maintenance par type d'intervention, classé par ordre décroissant."
+        },
+        {
+          "type": "table",
+          "title": "Interventions et coûts par composant",
+          "x": 16,
+          "y": 468,
+          "w": 1248,
+          "h": 204,
+          "columns": ["factmaintenanceevent[Component]"],
+          "measures": ["factmaintenanceevent[Maintenance Event Count]", "factmaintenanceevent[Total Maintenance Cost]"],
+          "sort": "desc",
+          "fontSize": 10,
+          "altText": "Nombre d'interventions et coût de maintenance, agrégés par composant."
+        }
       ]
     }
   ]

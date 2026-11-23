@@ -2,10 +2,29 @@
 # Builds the Wind Turbine / Wind Farm Ontology definition for Microsoft Fabric
 param(
     [string]$WorkspaceId, [string]$LakehouseId, [string]$KqlDatabaseId,
-    [string]$KqlClusterUri, [string]$KqlDatabaseName, [string]$OntologyId, [string]$FabricToken
+    [string]$KqlClusterUri, [string]$KqlDatabaseName, [string]$OntologyId, [string]$FabricToken,
+    [string]$FabricApiBase = "https://api.fabric.microsoft.com/v1",
+    [switch]$DefinitionOnly
 )
 
-$headers = @{ Authorization = "Bearer $FabricToken"; "Content-Type" = "application/json" }
+$headers = @{ Authorization = "Bearer $FabricToken"; "Content-Type" = "application/json"; "x-ms-fabric-skill" = "ontology-cli" }
+$FabricApiBase = $FabricApiBase.TrimEnd('/')
+if (-not $WorkspaceId -or -not $LakehouseId -or -not $KqlDatabaseId -or -not $KqlClusterUri -or -not $KqlDatabaseName) {
+    throw "Workspace, Lakehouse, KQL database ID, query URI, and database name are required."
+}
+$kqlDatabase = Invoke-RestMethod -Uri "$FabricApiBase/workspaces/$WorkspaceId/kqlDatabases/$KqlDatabaseId" -Headers $headers -Method Get
+$eventhouseId = $kqlDatabase.properties.parentEventhouseItemId
+if (-not $eventhouseId -or $eventhouseId -eq $KqlDatabaseId) {
+    throw "The KQL database did not resolve to a distinct parent Eventhouse."
+}
+if ($kqlDatabase.id -ne $KqlDatabaseId -or $kqlDatabase.displayName -ne $KqlDatabaseName -or
+    -not $kqlDatabase.properties.queryServiceUri -or
+    $kqlDatabase.properties.queryServiceUri.TrimEnd('/') -ne $KqlClusterUri.TrimEnd('/')) {
+    throw "The KQL database metadata does not match the requested ID, name, or query URI."
+}
+$KqlDatabaseName = $kqlDatabase.displayName
+$KqlClusterUri = $kqlDatabase.properties.queryServiceUri
+
 function ToBase64([string]$text) { return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text)) }
 function DeterministicGuid([string]$seed) {
     $hash = [System.Security.Cryptography.MD5]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($seed))
@@ -81,7 +100,7 @@ $entityTypes += @{
         @{ id = "2301"; name = "BladeId"; valueType = "String" },
         @{ id = "2302"; name = "BladeName"; valueType = "String" },
         @{ id = "2303"; name = "TurbineId"; valueType = "String" },
-        @{ id = "2304"; name = "BladePosition"; valueType = "BigInt" },
+        @{ id = "2304"; name = "BladePosition"; valueType = "String" },
         @{ id = "2305"; name = "LengthM"; valueType = "BigInt" },
         @{ id = "2306"; name = "Material"; valueType = "String" },
         @{ id = "2307"; name = "Manufacturer"; valueType = "String" },
@@ -215,7 +234,7 @@ $entityTypes += @{
         @{ id = "2982"; name = "TurbineId"; valueType = "String" },
         @{ id = "2983"; name = "AlertType"; valueType = "String" },
         @{ id = "2984"; name = "Severity"; valueType = "String" },
-        @{ id = "2985"; name = "Timestamp"; valueType = "String" },
+        @{ id = "2985"; name = "AlertTimestamp"; sourceColumnName = "Timestamp"; valueType = "String" },
         @{ id = "2986"; name = "SensorId"; valueType = "String" },
         @{ id = "2987"; name = "Value"; valueType = "Double" },
         @{ id = "2988"; name = "Threshold"; valueType = "Double" },
@@ -317,7 +336,10 @@ foreach ($et in $entityTypes) {
     $parts += @{ path = "EntityTypes/$($et.id)/definition.json"; payload = (ToBase64 $entityJson); payloadType = "InlineBase64" }
 
     $bindGuid = DeterministicGuid "NonTimeSeries-$($et.id)"
-    $propBindings = ($et.properties | ForEach-Object { '{"sourceColumnName":"' + $_.name + '","targetPropertyId":"' + $_.id + '"}' }) -join ','
+    $propBindings = ($et.properties | ForEach-Object {
+        $sourceColumnName = if ($_.sourceColumnName) { $_.sourceColumnName } else { $_.name }
+        '{"sourceColumnName":"' + $sourceColumnName + '","targetPropertyId":"' + $_.id + '"}'
+    }) -join ','
     $bindJson = '{"id":"' + $bindGuid + '","dataBindingConfiguration":{"dataBindingType":"NonTimeSeries","propertyBindings":[' + $propBindings + '],"sourceTableProperties":{"sourceType":"LakehouseTable","workspaceId":"' + $WorkspaceId + '","itemId":"' + $LakehouseId + '","sourceTableName":"' + $et.tableName + '"}}}'
     $parts += @{ path = "EntityTypes/$($et.id)/DataBindings/$bindGuid.json"; payload = (ToBase64 $bindJson); payloadType = "InlineBase64" }
 
@@ -327,7 +349,7 @@ foreach ($et in $entityTypes) {
         $entityIdPropId = $et.entityIdParts[0]
         $entityIdPropName = ($et.properties | Where-Object { $_.id -eq $entityIdPropId }).name
         $tsBindings = '{"sourceColumnName":"' + $entityIdPropName + '","targetPropertyId":"' + $entityIdPropId + '"},' + $tsBindings
-        $tsBindJson = '{"id":"' + $tsBindGuid + '","dataBindingConfiguration":{"dataBindingType":"TimeSeries","timestampColumnName":"' + $et.timestampColumn + '","propertyBindings":[' + $tsBindings + '],"sourceTableProperties":{"sourceType":"KustoTable","workspaceId":"' + $WorkspaceId + '","itemId":"' + $KqlDatabaseId + '","clusterUri":"' + $KqlClusterUri + '","databaseName":"' + $KqlDatabaseName + '","sourceTableName":"' + $et.timeseriesTable + '"}}}'
+        $tsBindJson = '{"id":"' + $tsBindGuid + '","dataBindingConfiguration":{"dataBindingType":"TimeSeries","timestampColumnName":"' + $et.timestampColumn + '","propertyBindings":[' + $tsBindings + '],"sourceTableProperties":{"sourceType":"KustoTable","workspaceId":"' + $WorkspaceId + '","itemId":"' + $eventhouseId + '","clusterUri":"' + $KqlClusterUri + '","databaseName":"' + $KqlDatabaseName + '","sourceTableName":"' + $et.timeseriesTable + '"}}}'
         $parts += @{ path = "EntityTypes/$($et.id)/DataBindings/$tsBindGuid.json"; payload = (ToBase64 $tsBindJson); payloadType = "InlineBase64" }
     }
 }
@@ -374,36 +396,33 @@ Write-Host "Total parts: $($parts.Count) | Entities: $($entityTypes.Count) | Rel
 $partsJson = ($parts | ForEach-Object { '{"path":"' + $_.path + '","payload":"' + $_.payload + '","payloadType":"InlineBase64"}' }) -join ','
 $bodyStr = '{"definition":{"parts":[' + $partsJson + ']}}'
 Write-Host "Payload size: $($bodyStr.Length) chars"
+if ($DefinitionOnly) { return $bodyStr }
+if (-not $OntologyId) { throw "OntologyId is required to update the ontology." }
 
-try {
-    $resp = Invoke-WebRequest -Uri "https://api.fabric.microsoft.com/v1/workspaces/$WorkspaceId/items/$OntologyId/updateDefinition" -Method POST -Headers $headers -Body $bodyStr -UseBasicParsing
-    if ($resp.StatusCode -eq 200) { Write-Host "Ontology updated!" }
-    elseif ($resp.StatusCode -eq 202) {
-        $opUrl = $resp.Headers["Location"]; if ($opUrl -is [array]) { $opUrl = $opUrl[0] }
-        $maxWait = 120; $waited = 0
-        $poll = $null
-        while ($waited -lt $maxWait) {
-            Start-Sleep -Seconds 10
-            $waited += 10
-            $poll = Invoke-RestMethod -Uri $opUrl -Headers @{ Authorization = "Bearer $FabricToken" }
-            if ($poll.status -in @("Succeeded","Failed")) {
-                Write-Host "Result: $($poll.status) ($waited`s)"
-                break
-            }
-            Write-Host "  Status: $($poll.status) ($waited`s)..."
+$resp = Invoke-WebRequest -Uri "$FabricApiBase/workspaces/$WorkspaceId/items/$OntologyId/updateDefinition" -Method POST -Headers $headers -Body $bodyStr -UseBasicParsing
+if ($resp.StatusCode -eq 200) { Write-Host "Ontology updated!" }
+elseif ($resp.StatusCode -eq 202) {
+    $operationId = $resp.Headers["x-ms-operation-id"]; if ($operationId -is [array]) { $operationId = $operationId[0] }
+    if (-not $operationId) { throw "Ontology update was accepted without an operation ID; inspect the item before retrying." }
+    $opUrl = "$FabricApiBase/operations/$operationId"
+    $maxWait = 120; $waited = 0
+    $poll = $null
+    while ($waited -lt $maxWait) {
+        Start-Sleep -Seconds 10
+        $waited += 10
+        $poll = Invoke-RestMethod -Uri $opUrl -Headers $headers
+        if ($poll.status -in @("Succeeded","Failed","Cancelled")) {
+            Write-Host "Result: $($poll.status) ($waited`s)"
+            break
         }
-        if (-not $poll -or $poll.status -ne "Succeeded") {
-            if ($poll) {
-                Write-Host "Ontology operation diagnostic:" -ForegroundColor Yellow
-                Write-Host ($poll | ConvertTo-Json -Depth 20) -ForegroundColor Yellow
-            }
-            throw "Ontology updateDefinition operation failed."
-        }
+        Write-Host "  Status: $($poll.status) ($waited`s)..."
     }
-} catch {
-    $errBody = ""
-    if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $errBody = $_.ErrorDetails.Message }
-    elseif ($_.Exception.Response) { try { $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream()); $errBody = $sr.ReadToEnd(); $sr.Close() } catch { $errBody = $_.Exception.Message } }
-    else { $errBody = $_.Exception.Message }
-    Write-Host "ERROR: $errBody" -ForegroundColor Red
+    if (-not $poll -or $poll.status -ne "Succeeded") {
+        if ($poll) {
+            Write-Host "Ontology operation diagnostic:" -ForegroundColor Yellow
+            Write-Host ($poll | ConvertTo-Json -Depth 20) -ForegroundColor Yellow
+        }
+        throw "Ontology updateDefinition operation failed or timed out. Operation ID: $operationId"
+    }
 }
+else { throw "Unexpected ontology updateDefinition status: $($resp.StatusCode)" }

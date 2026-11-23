@@ -74,6 +74,22 @@ light up real data once the connection aliases are set.
 > ontology + deployment layer only — no browser app yet. See
 > [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the Fabric Apps roadmap.
 
+For **Ask Fabric IQ**, use the `fabriciq` skill to discover the approved Power BI
+report or semantic model and validate answers against it. For report questions,
+inspect report filters and the linked model; use model-verified answers when
+available. Use `ontology-cli` for Ontology items and V2 ontology questions, not
+for Power BI Q&A. A Fabric Data Agent is a separate integration.
+
+The web apps set `VITE_FABRIC_IQ_URL` to an authenticated application gateway,
+not directly to an MCP server. The gateway must bind each route to its approved
+model and enforce caller permissions; for Finance + HR it must also enforce
+aggregate-only access server-side. See the app READMEs for the request contract.
+Fabric IQ MCP has no natural-language answer tool: an AI agent must orchestrate
+its MCP tools and compose the answer. It requires delegated user OAuth; service
+principal and application-only authentication are unsupported. Consult the
+[Fabric IQ MCP documentation](https://learn.microsoft.com/en-us/fabric/iq/connectors/fabric-iq-mcp)
+for the endpoint, permissions, protocol and current tool contract.
+
 ---
 
 ## :busts_in_silhouette: Agent Overview

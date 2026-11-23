@@ -600,6 +600,12 @@ graph TB
 
 **Dashboard:** 10 tiles (power output, capacity factor, wind vs power scatter, icing risk, weather)
 
+The Wind legacy ontology builder supports `-DefinitionOnly` to inspect its complete
+definition without updating an ontology. It resolves the parent Eventhouse from
+the KQL database and rejects mismatched source metadata; `-FabricApiBase` can
+select a non-default Fabric API host. Before deployment, verify that Lakehouse
+sources are managed tables without column mapping or OneLake security.
+
 </details>
 
 <details>
@@ -896,9 +902,10 @@ Semantic `good` / `neutral` / `bad` are reserved for meaning and never reused as
 
 > [!NOTE]
 > Solar Farm now has a generated Direct Lake model for all 26 CSVs, with 30 measures and 15 relationships,
-> plus a report spec. Its production sample covers **one day only**, so the report compares plants and
-> equipment and deliberately makes no time-trend claims. The spec is not yet validated against a live
-> SolarFarm model; its titles are questions rather than findings until a live mockup has been reviewed.
+> plus a report spec. Its RTI path is Custom App Eventstream → `SolarTelemetryRaw` → Update Policies →
+> `ArrayReading` + ontology time-series `ArrayTelemetry`. Its production CSV covers **one day only**;
+> sustained trends come from the RTI stream, not the static sample. The report spec is statically
+> validated but still needs its first live mockup against the deployed workspace.
 >
 > Healthcare, IT Asset, Manufacturing Plant, Smart Building, Solar Farm and Wind Turbine specs are
 > statically validated against TMDL and relationship paths. Only Oil & Gas and Enterprise Finance + HR

@@ -5,9 +5,10 @@
 // </copyright>
 //-----------------------------------------------------------------------
 
-import { describe, it, expect, afterEach } from "vitest";
-import { forecastDetail, anomalyScore, parseHash, newlyAlarmed, sourceLabel, signalState, deriveTurbineStatus, thresholdRows, formatBand, donutSegments, applyThresholdOverrides, clearThresholdOverrides, summarizeSites, forecastEscalation, simulateScenario, derivePriority, recommendComponent, recommendComponentStable, TWIN_COMPONENT_DEVICES, getTwinDeviceLabel, twinDeviceSeeds, mergeTwinDeviceGraph, formatVec, normalizeDraft } from "@/App";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { askFabricIQ, forecastDetail, anomalyScore, parseHash, newlyAlarmed, sourceLabel, signalState, deriveTurbineStatus, thresholdRows, formatBand, donutSegments, applyThresholdOverrides, clearThresholdOverrides, summarizeSites, forecastEscalation, simulateScenario, derivePriority, recommendComponent, recommendComponentStable, TWIN_COMPONENT_DEVICES, getTwinDeviceLabel, twinDeviceSeeds, mergeTwinDeviceGraph, formatVec, normalizeDraft } from "@/App";
 import { classifyAskIntent, normalizeAskQuestion } from "@/services/ask-routing.service";
+import * as ontologyData from "@/services/ontology-data.service";
 
 type TurbineLike = Parameters<typeof anomalyScore>[0];
 
@@ -108,13 +109,141 @@ describe("parseHash", () => {
     });
 });
 
+describe("Wind Fabric IQ routing", () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("uses the Power BI gateway and sends only the question with caller credentials", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        const fetchMock = vi.fn().mockResolvedValue(Response.json({
+            answer: "Average capacity factor was 31%.",
+            evidence: [" Wind fleet model ", null],
+        }));
+        vi.stubGlobal("fetch", fetchMock);
+        const question = "What is the average capacity factor by wind farm?";
+        const result = await askFabricIQ(question, { telemetry: [turbine(75, 4)] });
+        expect(result).toMatchObject({
+            source: "powerbi-iq",
+            summary: "Average capacity factor was 31%.",
+            evidence: ["Wind fleet model"],
+        });
+        expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/fabric-iq/wind", expect.objectContaining({
+            method: "POST",
+            credentials: "include",
+            body: JSON.stringify({ question }),
+        }));
+    });
+
+    it("keeps live operator triage on the dashboard instead of sending it to the gateway", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+        expect(await askFabricIQ("Any turbines in alarm?", { telemetry: [turbine(75, 4)] }))
+            .toMatchObject({ source: "local", fallbackReason: "ops-fastpath" });
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("routes an explicit Fabric IQ question to the gateway even for operational intents", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        const fetchMock = vi.fn().mockResolvedValue(Response.json({ answer: "Report answer" }));
+        vi.stubGlobal("fetch", fetchMock);
+        const result = await askFabricIQ("Any turbines in alarm?", {}, { source: "fabric-iq" });
+        expect(result).toMatchObject({ source: "powerbi-iq", summary: "Report answer" });
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("sends a Work IQ question only to its chosen gateway without telemetry", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        vi.stubEnv("VITE_WORK_IQ_URL", "/api/work-iq/wind");
+        const fetchMock = vi.fn().mockResolvedValue(Response.json({ answer: "Meeting summary", evidence: ["meeting"] }));
+        vi.stubGlobal("fetch", fetchMock);
+        const result = await askFabricIQ("  Summarize my meetings  ", { telemetry: [turbine(75, 4)] }, { source: "work-iq" });
+        expect(result).toMatchObject({ source: "work-iq", summary: "Meeting summary", evidence: ["meeting"] });
+        expect(sourceLabel(result.source)).toBe("Work IQ · Microsoft 365");
+        expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/work-iq/wind", expect.objectContaining({
+            credentials: "include",
+            body: JSON.stringify({ question: "Summarize my meetings" }),
+        }));
+    });
+
+    it("reports selected gateway failures instead of returning a fallback", async () => {
+        vi.stubEnv("VITE_WORK_IQ_URL", "");
+        const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 403 }));
+        vi.stubGlobal("fetch", fetchMock);
+        await expect(askFabricIQ("My meetings", {}, { source: "work-iq" })).rejects.toThrow("Work IQ gateway is not configured");
+        vi.stubEnv("VITE_WORK_IQ_URL", "/api/work-iq/wind");
+        await expect(askFabricIQ("My meetings", {}, { source: "work-iq" })).rejects.toThrow("Work IQ gateway returned HTTP 403");
+        await expect(askFabricIQ("My meetings", {}, { source: "work-iq", localOnly: true })).rejects.toThrow("unavailable in local demo mode");
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("does not label a rejected remote request as a Power BI answer", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(null, { status: 403 })));
+        const result = await askFabricIQ("Compare maintenance events by wind farm.", {});
+        expect(result.source).not.toBe("powerbi-iq");
+        expect(result.fallbackReason).toBe("fabric-iq-unavailable");
+    });
+
+    it("identifies Rayfin app data as an operational fallback rather than Fabric IQ or an ontology", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "");
+        vi.stubEnv("VITE_DATA_AGENT_URL", "");
+        vi.spyOn(ontologyData, "askOntology").mockResolvedValue({
+            summary: "One dispatch note on record.",
+            queryText: "Rayfin data API",
+        });
+
+        const result = await askFabricIQ("Compare maintenance events by wind farm.", {});
+        expect(result).toMatchObject({
+            source: "ontology",
+            evidence: ["routing: Rayfin app data"],
+        });
+        expect(sourceLabel(result.source)).toBe("Rayfin operational fallback");
+    });
+
+    it("keeps the existing telemetry limit for requests to the legacy Data Agent", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "");
+        vi.stubEnv("VITE_DATA_AGENT_URL", "/api/data-agent/wind");
+        vi.stubEnv("VITE_DATA_AGENT_MODE", "legacy");
+        vi.stubEnv("VITE_DATA_AGENT_AUTH_SCHEME", "none");
+        const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+            const body = JSON.parse(String(init.body));
+            expect(body.context.telemetry).toHaveLength(24);
+            return Response.json({ answer: "Data Agent answer" });
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        const telemetry = Array.from({ length: 31 }, () => turbine(75, 4));
+
+        const result = await askFabricIQ("Compare maintenance events by wind farm.", { telemetry });
+        expect(result).toMatchObject({ source: "fabriciq", summary: "Data Agent answer" });
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("keeps explicit local preview answers offline even when gateways are configured", async () => {
+        vi.stubEnv("VITE_FABRIC_IQ_URL", "/api/fabric-iq/wind");
+        vi.stubEnv("VITE_DATA_AGENT_URL", "/api/data-agent/wind");
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+        const result = await askFabricIQ("Compare maintenance events by wind farm.", {
+            telemetry: [turbine(75, 4)],
+        }, { localOnly: true });
+
+        expect(result).toMatchObject({
+            source: "local",
+            fallbackReason: "local-demo",
+            queryText: "Deterministic local demo engine",
+        });
+        expect(result.evidence).toContain("no Fabric or Data Agent request sent");
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+});
+
 describe("sourceLabel", () => {
     it("labels a live Data Agent answer", () => {
         expect(sourceLabel("fabriciq")).toMatch(/Data Agent/i);
-    });
-
-    it("labels an ontology-grounded answer", () => {
-        expect(sourceLabel("ontology")).toMatch(/Ontology/i);
     });
 
     it("labels an offline local answer", () => {

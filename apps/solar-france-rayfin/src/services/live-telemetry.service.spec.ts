@@ -14,7 +14,6 @@ vi.mock("@/lib/fabric-client", () => ({
 }));
 
 import {
-    isLiveTelemetryConfigured,
     tableToRecords,
     recordsToPlants,
     recordsToArrays,
@@ -32,10 +31,26 @@ import {
 } from "@/services/live-telemetry.service";
 
 describe("live-telemetry.service", () => {
-    it("is not configured when VITE_LIVE_TELEMETRY_MODEL is unset", () => {
-        // The test environment does not define the alias, so the app must fall
-        // back to synthetic data rather than attempting a live query.
-        expect(isLiveTelemetryConfigured()).toBe(false);
+    it("is not configured when VITE_LIVE_TELEMETRY_MODEL is unset", async () => {
+        vi.resetModules();
+        vi.stubEnv("VITE_LIVE_TELEMETRY_MODEL", undefined);
+        try {
+            const service = await import("@/services/live-telemetry.service");
+            expect(service.isLiveTelemetryConfigured()).toBe(false);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("is configured when a live semantic-model alias is provided", async () => {
+        vi.resetModules();
+        vi.stubEnv("VITE_LIVE_TELEMETRY_MODEL", "solarFarmModel");
+        try {
+            const service = await import("@/services/live-telemetry.service");
+            expect(service.isLiveTelemetryConfigured()).toBe(true);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("maps SDK query tables to records regardless of column order", () => {

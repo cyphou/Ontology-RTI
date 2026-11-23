@@ -5,4 +5,9 @@
 // </copyright>
 //-----------------------------------------------------------------------
 
+/// <reference types="vitest/jsdom" />
+
 import "@testing-library/jest-dom";
+
+// Node's native Web Storage can shadow jsdom's browser storage in Vitest.
+Object.defineProperty(window, "localStorage", { configurable: true, value: jsdom.window.localStorage });

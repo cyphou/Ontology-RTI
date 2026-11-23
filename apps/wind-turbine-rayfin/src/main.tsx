@@ -15,10 +15,16 @@ import { ThemeContext } from './hooks/theme.context';
 import { AuthProvider } from './hooks/use-auth';
 import { bootstrapAuth } from './services/rayfin-auth.service';
 import { AuthGate } from './components/auth-gate.component';
+import { isLocalDemoMode } from './lib/local-demo-mode';
 
 import "./global.css"
 
-const rayfinAuthService = bootstrapAuth();
+const rayfinAuthService = isLocalDemoMode()
+    ? {
+        initEmbeddedAuth: async () => null,
+        onSessionChange: () => () => {},
+    }
+    : bootstrapAuth();
 
 function Root() {
     const { isDark, toggleTheme } = useAppTheme();

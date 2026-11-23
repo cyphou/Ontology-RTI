@@ -22,6 +22,7 @@
 
 import type { QueryTable } from "@microsoft/fabric-app-data";
 import { getFabricClient } from "@/lib/fabric-client";
+import { isLocalDemoMode } from "@/lib/local-demo-mode";
 
 /** A wind farm (site) row projected from dimwindfarm. */
 export interface LiveFarm {
@@ -154,7 +155,7 @@ export function daxAnomalyScores(turbineId: string, limit: number = DEFAULT_ANOM
 
 /** True when a live semantic-model connection alias is configured. */
 export function isLiveTelemetryConfigured(): boolean {
-    return Boolean(LIVE_MODEL);
+    return !isLocalDemoMode() && Boolean(LIVE_MODEL);
 }
 
 // Normalise a DAX result column name: strip surrounding brackets and lowercase so

@@ -1,0 +1,99 @@
+.wind-app-shell .header-shell { background: #f8fcff; border-color: var(--wind-border); }
+.wind-app-shell .nav-wow { background: #fff; border-color: var(--wind-border); }
+.wind-app-shell .nav-active-item { color: #fff; background: var(--wind-blue); }
+.wind-app-shell .nav-active-dot { background: #fff; }
+.wind-app-shell .incident-elevated { background: #fff1d2; color: var(--wind-warning); border-color: #e4be7e; }
+.wind-app-shell .incident-critical { background: #ffe8e8; color: var(--wind-alarm); border-color: #efb9b9; }
+
+.wind-app-shell,
+.wind-dashboard {
+  --wind-ink: #12324b;
+  --wind-muted: #48667b;
+  --wind-blue: #075985;
+  --wind-border: #cee3ef;
+  --wind-canvas: #edf7fd;
+  --wind-healthy: #146043;
+  --wind-warning: #7d490b;
+  --wind-alarm: #922b2b;
+}
+
+.wind-dashboard {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  min-height: 100%;
+  padding: clamp(.85rem, 2.4vw, 2rem);
+  color: var(--wind-ink);
+  background: var(--wind-canvas);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+
+.wind-dashboard h2 { font-size: clamp(1.7rem, 4vw, 3rem); font-weight: 720; line-height: 1.05; letter-spacing: -.04em; }
+.wind-dashboard h3 { font-size: 1.05rem; font-weight: 690; line-height: 1.3; }
+.wind-dashboard p { color: var(--wind-muted); font-size: .86rem; }
+.wind-dashboard .wind-eyebrow { color: var(--wind-blue); font-size: .69rem; text-transform: uppercase; letter-spacing: .14em; font-weight: 750; margin-bottom: .45rem; }
+.wind-dashboard button, .wind-dashboard select { border: 1px solid #a9cadd; border-radius: .45rem; background: #fff; padding: .5rem .75rem; font-weight: 620; font-size: .85rem; }
+.wind-dashboard button:not(:disabled) { cursor: pointer; }
+.wind-dashboard button:not(:disabled):hover { background: #e0f2fe; }
+.wind-dashboard button:disabled { opacity: .6; }
+.wind-dashboard :is(button, select, [tabindex]):focus-visible { outline: 2px solid #0074a8; outline-offset: 3px; }
+.wind-dashboard .wind-link { padding: .15rem 0; border: 0; color: var(--wind-blue); text-decoration: underline; text-underline-offset: .2em; background: transparent; }
+.wind-dashboard .wind-primary { background: #075985; border-color: #075985; color: white; }
+.wind-dashboard .wind-primary:not(:disabled):hover { background: #06486b; }
+
+.wind-hero { position: relative; overflow: hidden; border: 1px solid #abd4e9; border-radius: 1.1rem; background: linear-gradient(110deg, #f8fcff, #d6effd 67%, #cbe8fb); }
+.wind-hero-copy { position: relative; max-width: 37rem; padding: clamp(1.3rem, 4vw, 3rem); }
+.wind-hero h2 { font-size: clamp(2.45rem, 6vw, 4.65rem); }
+.wind-hero h2 + p { max-width: 28rem; margin: .75rem 0 1rem; font-size: 1rem; }
+.wind-horizon { position: absolute; inset: 0 0 0 auto; width: min(65%, 55rem); height: 100%; mask-image: linear-gradient(to right, transparent, black 44%); }
+.wind-source { display: inline-flex; align-items: center; gap: .45em; border: 1px solid #abc8dc; color: #234a63; background: #f5fbff; border-radius: 100px; padding: .25rem .65rem; font-size: .73rem; font-weight: 680; white-space: nowrap; }
+.wind-source::before { content: ""; width: .48rem; height: .48rem; background: #a65c15; border-radius: 100%; }
+.wind-source[data-fabric="true"]::before { background: #127249; }
+.wind-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.wind-panel { min-width: 0; padding: .95rem; border: 1px solid var(--wind-border); border-radius: .8rem; background: #fff; }
+.wind-panel h3 + p { margin-top: .25rem; }
+.wind-vision-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
+.wind-vision-details .wind-link { margin-top: .55rem; }
+.wind-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
+.wind-kpi { border-top: 3px solid #65b4db; }
+.wind-kpi dt { color: var(--wind-muted); font-weight: 680; font-size: .8rem; }
+.wind-kpi dd { margin: .15rem 0; font-size: clamp(1.25rem, 2.4vw, 2.15rem); font-weight: 710; font-variant-numeric: tabular-nums; }
+.wind-kpi dd span { font-size: .85rem; color: var(--wind-blue); }
+
+.wind-report-head { display: flex; align-items: start; justify-content: space-between; gap: .9rem; flex-wrap: wrap; }
+.wind-report-head h2 + p { margin-top: .45rem; }
+.wind-report-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 12rem); gap: .85rem; }
+.wind-report-canvas { grid-column: 1; grid-row: 1; display: grid; min-width: 0; gap: .85rem; align-content: start; }
+.wind-filters { grid-column: 2; grid-row: 1; display: grid; align-self: start; gap: .85rem; }
+.wind-filters label { display: grid; gap: .3rem; font-size: .8rem; font-weight: 650; }
+.wind-filters select { width: 100%; }
+.wind-charts { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: .85rem; }
+.wind-bars, .wind-health { display: grid; gap: .5rem; padding: 0; margin-top: .75rem; list-style: none; }
+.wind-bars button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .3rem .6rem; width: 100%; border-color: transparent; text-align: left; }
+.wind-bars button[aria-pressed="true"] { border-color: #68aace; background: #f0f9ff; }
+.wind-bar { height: .46rem; grid-column: 1 / -1; overflow: hidden; background: #e7f2f8; border-radius: 4px; }
+.wind-bar i { display: block; height: 100%; background: #258abd; border-radius: inherit; }
+.wind-health li { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--wind-border); padding: .25rem 0 .45rem; }
+.wind-status { display: inline-block; border-radius: 5px; background: #e4f5ec; color: var(--wind-healthy); padding: .18rem .4rem; font-size: .75rem; font-weight: 675; }
+.wind-status[data-status="warning"] { background: #fff1d2; color: var(--wind-warning); }
+.wind-status[data-status="alarm"] { background: #ffe8e8; color: var(--wind-alarm); }
+.wind-table-wrap { overflow: auto; max-height: 21rem; margin-top: .75rem; }
+.wind-dashboard table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; white-space: nowrap; font-size: .83rem; }
+.wind-dashboard :is(th, td) { padding: .4rem .55rem; border-bottom: 1px solid var(--wind-border); }
+.wind-dashboard thead { position: sticky; top: 0; background: #e8f4fc; }
+
+@media (max-width: 1200px) {
+  .wind-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1023px) {
+  .wind-report-layout { grid-template-columns: minmax(0, 1fr); }
+  .wind-report-canvas, .wind-filters { grid-area: auto; }
+  .wind-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wind-filters h3 { grid-column: 1 / -1; }
+}
+@media (max-width: 620px) {
+  .wind-horizon { opacity: .45; }
+  .wind-charts, .wind-vision-details { grid-template-columns: minmax(0, 1fr); }
+}

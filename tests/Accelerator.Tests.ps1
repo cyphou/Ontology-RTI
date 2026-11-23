@@ -365,7 +365,153 @@ Describe "Enterprise Finance + HR Expansion" {
 }
 
 # ============================================================================
-# TEST 7: Solar Farm semantic model generation
+# TEST 7: Wind Turbine semantic model filtering
+# ============================================================================
+Describe "Wind Turbine semantic model filtering" {
+    BeforeAll {
+        $script:windModelRoot = Join-Path $script:rootDir "ontologies\WindTurbine\SemanticModel"
+        $generator = Join-Path $TestDrive "Generate-SemanticModels.ps1"
+        Copy-Item (Join-Path $script:rootDir "Generate-SemanticModels.ps1") $generator
+        $dataPath = Join-Path $TestDrive "ontologies\WindTurbine\data"
+        New-Item -ItemType Directory -Path $dataPath -Force | Out-Null
+        Copy-Item (Join-Path $script:rootDir "ontologies\WindTurbine\data\*.csv") $dataPath
+        & $generator -Domain WindTurbine
+        $script:windGeneratedRoot = Join-Path $TestDrive "ontologies\WindTurbine\SemanticModel"
+    }
+
+    It "preserves farm filter paths and avoids ambiguous alternate paths after generation" {
+        foreach ($model in @($script:windModelRoot, $script:windGeneratedRoot)) {
+            $relationships = Get-Content (Join-Path $model "definition\relationships.tmdl") -Raw
+            foreach ($name in @(
+                "dimnacelle_TurbineId_dimturbine", "dimtower_TurbineId_dimturbine",
+                "dimweatherstation_WindFarmId_dimwindfarm", "dimtransformer_WindFarmId_dimwindfarm",
+                "factpoweroutput_TurbineId_dimturbine", "factalert_TurbineId_dimturbine",
+                "factmaintenanceevent_TurbineId_dimturbine", "sensortelemetry_TurbineId_dimturbine"
+            )) {
+                $relationships | Should -Match "(?m)^relationship $name\r?\n\s+fromColumn:"
+            }
+            foreach ($name in @("dimsensor_TurbineId_dimturbine", "dimtechnician_WindFarmId_dimwindfarm", "sensortelemetry_SensorId_dimsensor")) {
+                $relationships | Should -Match "(?m)^relationship $name\r?\n\s+isActive: false"
+            }
+            foreach ($name in @("factalert_SensorId_dimsensor", "factmaintenanceevent_TechnicianId_dimtechnician")) {
+                $relationships | Should -Match "(?m)^relationship $name\r?\n\s+fromColumn:"
+            }
+        }
+    }
+
+    It "scopes sensor and technician measures to the selected farm after generation" {
+        foreach ($model in @($script:windModelRoot, $script:windGeneratedRoot)) {
+            $sensor = Get-Content (Join-Path $model "definition\tables\dimsensor.tmdl") -Raw
+            $technician = Get-Content (Join-Path $model "definition\tables\dimtechnician.tmdl") -Raw
+            $sensor | Should -Match 'measure ''Sensor Count'' = CALCULATE\(COUNTROWS\(dimsensor\), KEEPFILTERS\(TREATAS\(VALUES\(dimturbine\[TurbineId\]\), dimsensor\[TurbineId\]\)\)\)'
+            $technician | Should -Match 'measure ''Technician Count'' = CALCULATE\(COUNTROWS\(dimtechnician\), KEEPFILTERS\(TREATAS\(VALUES\(dimwindfarm\[WindFarmId\]\), dimtechnician\[WindFarmId\]\)\)\)'
+            $technician | Should -Match 'measure ''Avg Years Experience'' = CALCULATE\(AVERAGE\(dimtechnician\[YearsExperience\]\), KEEPFILTERS\(TREATAS\(VALUES\(dimwindfarm\[WindFarmId\]\), dimtechnician\[WindFarmId\]\)\)\)'
+        }
+    }
+}
+
+Describe "Wind Turbine ontology bindings" {
+    BeforeAll {
+        $script:windOntologyBuilder = Join-Path $script:rootDir "ontologies\WindTurbine\Build-Ontology.ps1"
+        $script:windOntologyArgs = @{
+            WorkspaceId = "workspace"
+            LakehouseId = "lakehouse"
+            KqlDatabaseId = "database"
+            KqlClusterUri = "https://cluster.example"
+            KqlDatabaseName = "WindTelemetryEH"
+            FabricToken = "test-token"
+            DefinitionOnly = $true
+        }
+    }
+
+    BeforeEach {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                id = "database"
+                displayName = "WindTelemetryEH"
+                properties = @{
+                    parentEventhouseItemId = "eventhouse"
+                    queryServiceUri = "https://cluster.example"
+                }
+            }
+        }
+        Mock Invoke-WebRequest { throw "Definition-only generation must not update Fabric." }
+    }
+
+    It "maps the blade position and alert timestamp to their actual source columns" {
+        $definition = (& $script:windOntologyBuilder @script:windOntologyArgs) | ConvertFrom-Json
+        $bladePart = $definition.definition.parts | Where-Object path -eq "EntityTypes/1004/definition.json"
+        $blade = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($bladePart.payload)) | ConvertFrom-Json
+        ($blade.properties | Where-Object name -eq "BladePosition").valueType | Should -Be "String"
+
+        $alertPart = $definition.definition.parts | Where-Object path -eq "EntityTypes/1012/definition.json"
+        $alert = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($alertPart.payload)) | ConvertFrom-Json
+        ($alert.properties | Where-Object id -eq "2985").name | Should -Be "AlertTimestamp"
+        $bindingPart = $definition.definition.parts | Where-Object path -Like "EntityTypes/1012/DataBindings/*"
+        $binding = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($bindingPart.payload)) | ConvertFrom-Json
+        ($binding.dataBindingConfiguration.propertyBindings | Where-Object targetPropertyId -eq "2985").sourceColumnName | Should -Be "Timestamp"
+
+        $propertyTypes = @{}
+        foreach ($part in $definition.definition.parts | Where-Object path -Like "EntityTypes/*/definition.json") {
+            $entity = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part.payload)) | ConvertFrom-Json
+            foreach ($property in @($entity.properties) + @($entity.timeseriesProperties)) {
+                if ($propertyTypes.ContainsKey($property.name)) {
+                    $property.valueType | Should -Be $propertyTypes[$property.name]
+                } else {
+                    $propertyTypes[$property.name] = $property.valueType
+                }
+            }
+        }
+    }
+
+    It "binds telemetry to the discovered parent Eventhouse rather than its KQL database" {
+        $definition = (& $script:windOntologyBuilder @script:windOntologyArgs) | ConvertFrom-Json
+        $bindingParts = $definition.definition.parts | Where-Object path -Like "EntityTypes/1002/DataBindings/*"
+        $bindings = @($bindingParts | ForEach-Object {
+            [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.payload)) | ConvertFrom-Json
+        })
+        $source = ($bindings | Where-Object { $_.dataBindingConfiguration.dataBindingType -eq "TimeSeries" }).dataBindingConfiguration.sourceTableProperties
+        $source.itemId | Should -Be "eventhouse"
+        $source.databaseName | Should -Be "WindTelemetryEH"
+        $source.clusterUri | Should -Be "https://cluster.example"
+        Should -Invoke Invoke-WebRequest -Times 0
+    }
+
+    It "stops before writing when the database has no valid parent Eventhouse" {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                id = "database"
+                displayName = "WindTelemetryEH"
+                properties = @{ parentEventhouseItemId = "database"; queryServiceUri = "https://cluster.example" }
+            }
+        }
+        { & $script:windOntologyBuilder @script:windOntologyArgs } | Should -Throw "*distinct parent Eventhouse*"
+        Should -Invoke Invoke-WebRequest -Times 0
+    }
+
+    It "stops before writing when the database metadata does not match" {
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                id = "database"
+                displayName = "OtherDatabase"
+                properties = @{ parentEventhouseItemId = "eventhouse"; queryServiceUri = "https://cluster.example" }
+            }
+        }
+        { & $script:windOntologyBuilder @script:windOntologyArgs } | Should -Throw "*metadata does not match*"
+        Should -Invoke Invoke-WebRequest -Times 0
+    }
+
+    It "propagates an update failure instead of reporting success" {
+        Mock Invoke-WebRequest { throw "update failed" }
+        $argsForUpdate = $script:windOntologyArgs.Clone()
+        $argsForUpdate.DefinitionOnly = $false
+        $argsForUpdate.OntologyId = "ontology"
+        { & $script:windOntologyBuilder @argsForUpdate } | Should -Throw "*update failed*"
+    }
+}
+
+# ============================================================================
+# TEST 8: Solar Farm semantic model generation
 # ============================================================================
 Describe "Solar Farm semantic model" {
     BeforeAll {
@@ -419,5 +565,157 @@ Describe "Solar Farm semantic model" {
         $generator | Should -Match 'ValidateSet\([^\)]*"SolarFarm"'
         $generator | Should -Match '"Healthcare","SolarFarm"\)'
         $generator | Should -Match '"SolarFarm"\s*=\s*70000000'
+    }
+}
+
+Describe "Solar Farm RTI pipeline" {
+    BeforeAll {
+        $script:solarKqlPath = Join-Path $script:rootDir "ontologies\SolarFarm\Deploy-KqlTables.ps1"
+        $script:eventstreamPath = Join-Path $script:rootDir "deploy\Deploy-Eventstream.ps1"
+        $script:simulatorPath = Join-Path $script:rootDir "deploy\Send-TelemetrySimulator.ps1"
+        $script:dashboardPath = Join-Path $script:rootDir "ontologies\SolarFarm\Deploy-RTIDashboard.ps1"
+    }
+
+    It "organizes only selected folders and leaves managed ontology children in place" {
+        $organizer = Get-Content (Join-Path $script:rootDir 'deploy\Organize-WorkspaceFolders.ps1') -Raw
+        $organizer | Should -Match 'folderId.ContainsKey\(\$demo\)'
+        $organizer | Should -Match 'Ontology_\(eh\|graph\)_'
+        $organizer | Should -Match 'if \(\$failed -gt 0\) \{ throw'
+    }
+
+    It "routes the SolarFarm Eventstream to the raw Bronze table" {
+        $eventstream = Get-Content $script:eventstreamPath -Raw
+        $eventstream | Should -Match 'SolarFarmTelemetryStream'
+        $eventstream | Should -Match 'EH = "SolarTelemetryEH";\s+Table = "SolarTelemetryRaw"'
+    }
+
+    It "uses a source table plus non-transactional update policies for both curated targets" {
+        $kql = Get-Content $script:solarKqlPath -Raw
+        $kql | Should -Match 'SolarTelemetryRaw"; Schema = "\(Timestamp:datetime'
+        $kql | Should -Match 'SolarTelemetryReadingTransform\(\)'
+        $kql | Should -Match 'SolarTelemetryArrayTransform\(\)'
+        $kql | Should -Match 'ArrayReading policy update'
+        $kql | Should -Match 'ArrayTelemetry policy update'
+        $kql | Should -Match 'IsTransactional":false'
+        $kql | Should -Match 'SolarTelemetryRaw policy streamingingestion'
+        $kql | Should -Match 'where EventKind in \("", "Telemetry"\) and isnotempty\(SensorType\) and isnotnull\(Value\)'
+        $kql | Should -Match 'PowerOutputKW = iff\(SensorType == "AcPower", Value, real\(null\)\)'
+        $kql | Should -Not -Match 'summarize\s+IrradianceWm2 = maxif'
+        $kql | Should -Match 'SoftDeletePeriod":"3\.00:00:00'
+        $kql | Should -Match 'policy caching hot = 7d'
+        $kql | Should -Not -Match 'ingest inline into table ArrayReading'
+        $kql | Should -Not -Match 'ingest inline into table ArrayTelemetry'
+    }
+
+    It "routes map, energy, weather, alerts and maintenance through raw update policies" {
+        $kql = Get-Content $script:solarKqlPath -Raw
+        foreach ($table in @('ArrayAlert', 'EnergyMetric', 'WeatherMetric', 'MaintenanceMetric', 'PlantLocation')) {
+            $kql | Should -Match ("Table = '" + $table + "'")
+        }
+        $kql | Should -Match 'SolarRawJsonMapping'
+        $kql | Should -Match 'SolarPlantLocationsLatest on table PlantLocation'
+        $kql | Should -Match 'SolarArrayEnergyLatest on table EnergyMetric'
+        $kql | Should -Match 'TechnicianId:string'
+        $kql | Should -Not -Match 'TechnicianId = SensorId|\.truncate table'
+        $kql | Should -Match 'refusing to duplicate a partial seed'
+        $kql | Should -Match 'if \(\$Command -match.*ingest\|append\|set-or-append.*\) \{ throw \}'
+    }
+
+    It "offers a non-destructive OneLake app bridge with the existing telemetry schema" {
+        $kql = Get-Content $script:solarKqlPath -Raw
+        $kql | Should -Match '\[switch\]\$EnableAppBridge'
+        $kql | Should -Match 'SolarAppTelemetry \(Timestamp:string, ArrayId:string, SensorId:string, SensorType:string, Value:real, Unit:string, Quality:string\)'
+        $kql | Should -Match '"Source":"ArrayReading"'
+        $kql | Should -Match 'join kind=leftanti SolarAppTelemetry on Timestamp, ArrayId, SensorId'
+        $kql | Should -Match 'policy mirroring dataformat=parquet with \(IsEnabled=true, Backfill=true, TargetLatencyInMinutes=5\)'
+    }
+
+    It "generates coherent history for every site and all six raw event kinds" {
+        $tokens = $null; $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:solarKqlPath, [ref]$tokens, [ref]$parseErrors)
+        $parseErrors.Count | Should -Be 0
+        $functionAst = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'New-SolarDemoEvents' }, $true)
+        $functionAst | Should -Not -BeNullOrEmpty
+        . ([scriptblock]::Create($functionAst.Extent.Text))
+        $data = Join-Path $script:rootDir 'ontologies\SolarFarm\data'
+        $arrays = @(Import-Csv (Join-Path $data 'DimSolarArray.csv'))
+        $sensors = @(Import-Csv (Join-Path $data 'DimSensor.csv'))
+        $plants = @(Import-Csv (Join-Path $data 'DimSolarPlant.csv'))
+        $maintenance = @(Import-Csv (Join-Path $data 'FactMaintenanceEvent.csv'))
+        $events = @(New-SolarDemoEvents -Arrays $arrays -Sensors $sensors -Plants $plants -Maintenance $maintenance -NowUtc ([datetime]'2026-10-02T12:00:00Z') -HistoryHours 1 -StepMinutes 15 -RunId 'test-run')
+        $events.Count | Should -Be (5 * ($sensors.Count + $arrays.Count + $plants.Count) + 5 * $plants.Count + $maintenance.Count)
+        @($events.EventKind | Select-Object -Unique).Count | Should -Be 6
+        @($events | Where-Object { $_.Source -ne 'SyntheticDemo' -or $_.DemoRunId -ne 'test-run' }).Count | Should -Be 0
+        @($events.PlantId | Select-Object -Unique).Count | Should -Be $plants.Count
+        $sensorById = @{}; foreach ($sensor in $sensors) { $sensorById[$sensor.SensorId] = $sensor }
+        @($events | Where-Object { $_.EventKind -eq 'Telemetry' -and $sensorById[$_.SensorId].ArrayId -ne $_.ArrayId }).Count | Should -Be 0
+        $capacityByArray = @{}; foreach ($array in $arrays) { $capacityByArray[$array.ArrayId] = [double]$array.RatedCapacityKW }
+        @($events | Where-Object { $_.EventKind -eq 'EnergyMetric' -and ($_.PowerOutputKW -lt 0 -or $_.PowerOutputKW -gt $capacityByArray[$_.ArrayId]) }).Count | Should -Be 0
+        $night = @(New-SolarDemoEvents -Arrays $arrays -Sensors $sensors -Plants $plants -Maintenance @() -NowUtc ([datetime]'2026-10-02T00:00:00Z') -HistoryHours 0 -StepMinutes 15 -RunId 'night-test')
+        @($night | Where-Object { $_.EventKind -eq 'EnergyMetric' -and $_.PowerOutputKW -ne 0 }).Count | Should -Be 0
+    }
+
+    It "builds a two-page dashboard without overlapping tiles" {
+        $definition = & $script:dashboardPath -WorkspaceId '00000000-0000-0000-0000-000000000001' -KqlDatabaseId '00000000-0000-0000-0000-000000000002' -QueryServiceUri 'https://example.invalid' -DefinitionOnly
+        $definition.Dashboard.pages.Count | Should -Be 2
+        $definition.Dashboard.tiles.Count | Should -Be 21
+        @($definition.Dashboard.tiles | Where-Object { $_.visualType -eq 'card' }).Count | Should -Be 8
+        @($definition.Dashboard.tiles | Where-Object { $_.visualType -eq 'map' }).Count | Should -Be 2
+        foreach ($mapTile in @($definition.Dashboard.tiles | Where-Object { $_.visualType -eq 'map' })) {
+            $mapTile.visualOptions.xColumn | Should -Be 'Latitude'
+            $mapTile.visualOptions.yColumns[0] | Should -Be 'Longitude'
+        }
+        foreach ($page in $definition.Dashboard.pages) {
+            $pageTiles = @($definition.Dashboard.tiles | Where-Object { $_.pageId -eq $page.id })
+            for ($first = 0; $first -lt $pageTiles.Count; $first++) {
+                $rectangle = $pageTiles[$first].layout
+                ($rectangle.x + $rectangle.width) | Should -BeLessOrEqual 24
+                for ($second = $first + 1; $second -lt $pageTiles.Count; $second++) {
+                    $other = $pageTiles[$second].layout
+                    $overlaps = $rectangle.x -lt ($other.x + $other.width) -and ($rectangle.x + $rectangle.width) -gt $other.x -and $rectangle.y -lt ($other.y + $other.height) -and ($rectangle.y + $rectangle.height) -gt $other.y
+                    $overlaps | Should -BeFalse
+                }
+            }
+        }
+        foreach ($tile in $definition.Dashboard.tiles) {
+            @($definition.Dashboard.queries | Where-Object { $_.id -eq $tile.queryRef.queryId }).Count | Should -Be 1
+        }
+    }
+
+    It "binds the Fabric Map to latest positions and production with explicit coordinate fields" {
+        $definition = & $script:dashboardPath -WorkspaceId '00000000-0000-0000-0000-000000000001' -KqlDatabaseId '00000000-0000-0000-0000-000000000002' -QueryServiceUri 'https://example.invalid' -DefinitionOnly
+        $definition.Map.'$schema' | Should -Match 'map/definition/2.0.0/schema.json$'
+        $definition.Map.dataSources[0].itemType | Should -Be 'KQLDatabase'
+        $definition.Map.layerSettings[0].latitudeColumnName | Should -Be 'Latitude'
+        $definition.Map.layerSettings[0].longitudeColumnName | Should -Be 'Longitude'
+        $definition.Map.layerSettings[0].sourceId | Should -Be $definition.LayerId
+        $definition.MapQuery | Should -Match 'SolarPlantLocationsLatest'
+        $definition.MapQuery | Should -Match 'SolarArrayEnergyLatest'
+        $definition.MapQuery | Should -Match 'sum\(PowerOutputKW\) / 1000'
+        $definition.MapQuery | Should -Match 'arg_max\(Timestamp, \*\) by AlertId'
+    }
+
+    It "feeds the ontology and RTI dashboard from the policy-populated ArrayTelemetry table" {
+        $dashboard = Get-Content $script:dashboardPath -Raw
+        $dashboard | Should -Match '(?s)title = "Array Power Output Over Time".*?ArrayTelemetry'
+        $ontology = Get-Content (Join-Path $script:rootDir "ontologies\SolarFarm\Build-Ontology.ps1") -Raw
+        $ontology | Should -Match 'timeseriesTable\s*=\s*"ArrayTelemetry"'
+    }
+
+    It "simulates live events using IDs and thresholds from the SolarFarm CSVs" {
+        $tokens = $null; $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:simulatorPath, [ref]$tokens, [ref]$parseErrors)
+        $parseErrors.Count | Should -Be 0
+        $functionAst = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'New-SolarFarmEvent' }, $true)
+        $functionAst | Should -Not -BeNullOrEmpty
+        $script:SolarFarmArrays = @([pscustomobject]@{ ArrayId = 'ARRAY-1'; PlantId = 'PLANT-1' })
+        $script:SolarFarmSensors = @([pscustomobject]@{ ArrayId = 'ARRAY-1'; SensorId = 'SENSOR-1'; SensorType = 'AcPower'; Unit = 'kW'; MinThreshold = '10'; MaxThreshold = '20' })
+        function Get-RandomDouble { param([double]$Min, [double]$Max); return ($Min + $Max) / 2 }
+        . ([scriptblock]::Create($functionAst.Extent.Text))
+        $solarEvent = New-SolarFarmEvent
+        foreach ($key in @('Timestamp', 'ArrayId', 'PlantId', 'SensorId', 'SensorType', 'Value', 'Unit', 'Quality', 'IsAnomaly')) { $solarEvent.ContainsKey($key) | Should -BeTrue }
+        $solarEvent.ArrayId | Should -Be 'ARRAY-1'
+        $solarEvent.PlantId | Should -Be 'PLANT-1'
+        $solarEvent.SensorId | Should -Be 'SENSOR-1'
     }
 }

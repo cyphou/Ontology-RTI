@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { createResilientRenderer, WEBGL_UNAVAILABLE_HTML } from "@/lib/scene-renderer";
-import { STATUS_COLORS, TWIN_COMPONENT_DEVICES, TWIN_PARTS, createBladeGeometry, createSkyTexture, signalColor, type TwinDeviceKey, type TwinDeviceNode } from "../App";
+import { STATUS_COLORS, TWIN_COMPONENT_DEVICES, TWIN_PARTS, createBladeGeometry, createSkyTexture, signalColor, signalState, type TwinDeviceKey, type TwinDeviceNode } from "../App";
 
 export type TwinPartKey = "rotor" | "nacelle" | "drivetrain" | "base";
 
@@ -505,29 +505,29 @@ export default function TurbineTwinScene({
             <div ref={hostRef} className="h-full w-full" />
             {(() => {
                 const readouts = [
-                    { text: `${turbine.windMs} m/s`, color: signalColor("wind", turbine.windMs) },
-                    { text: `${turbine.nacelleTempC}°C`, color: signalColor("temp", turbine.nacelleTempC) },
-                    { text: `${turbine.vibrationMmS} mm/s`, color: signalColor("vibration", turbine.vibrationMmS) },
-                    { text: `${turbine.powerKw.toLocaleString()} kW`, color: "#6ee7ff" },
+                    { text: `${turbine.windMs} m/s`, color: signalColor("wind", turbine.windMs), textColor: `var(--wind-${signalState("wind", turbine.windMs)})` },
+                    { text: `${turbine.nacelleTempC}°C`, color: signalColor("temp", turbine.nacelleTempC), textColor: `var(--wind-${signalState("temp", turbine.nacelleTempC)})` },
+                    { text: `${turbine.vibrationMmS} mm/s`, color: signalColor("vibration", turbine.vibrationMmS), textColor: `var(--wind-${signalState("vibration", turbine.vibrationMmS)})` },
+                    { text: `${turbine.powerKw.toLocaleString()} kW`, color: "var(--wind-blue)", textColor: "var(--wind-blue)" },
                 ];
                 return TWIN_PARTS.map((p, i) => (
                     <div
                         key={p.key}
                         ref={(el) => { labelRefs.current[i] = el; }}
-                        className="pointer-events-none absolute left-0 top-0 z-10 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-600/60 bg-[#06101fe6] px-2 py-1 text-[11px] shadow-[0_4px_14px_rgba(0,0,0,0.5)] backdrop-blur transition-opacity"
+                        className="pointer-events-none absolute left-0 top-0 z-10 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-card/95 px-2 py-1 text-[11px] shadow-[0_4px_14px_rgba(18,50,75,0.16)] backdrop-blur transition-opacity"
                     >
                         <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: readouts[i].color }} />
-                        <span className="text-slate-400">{p.caption}</span>
-                        <span className="font-semibold" style={{ color: readouts[i].color }}>{readouts[i].text}</span>
+                        <span className="text-muted-foreground">{p.caption}</span>
+                        <span className="font-semibold" style={{ color: readouts[i].textColor }}>{readouts[i].text}</span>
                     </div>
                 ));
             })()}
-            <div className="absolute bottom-3 right-3 flex flex-col overflow-hidden rounded-lg border border-slate-700/70 bg-[#06101fcc] text-slate-100 backdrop-blur">
-                <button type="button" title="Zoom in" onClick={() => { zoomRef.current = THREE.MathUtils.clamp(zoomRef.current - 0.12, 0.16, 2.0); }} className="px-2.5 py-1.5 text-sm hover:bg-slate-700/60">＋</button>
-                <button type="button" title="Zoom out" onClick={() => { zoomRef.current = THREE.MathUtils.clamp(zoomRef.current + 0.12, 0.16, 2.0); }} className="border-t border-slate-700/60 px-2.5 py-1.5 text-sm hover:bg-slate-700/60">－</button>
-                <button type="button" title="Reset view" onClick={() => { zoomRef.current = 1; focusedPartRef.current = null; focusedDeviceRef.current = null; onPartFocusChange?.(null); onDeviceFocusChange?.(null); }} className="border-t border-slate-700/60 px-2.5 py-1.5 text-xs hover:bg-slate-700/60">⟳</button>
+            <div className="absolute bottom-3 right-3 flex flex-col overflow-hidden rounded-lg border border-border bg-card/95 text-foreground backdrop-blur">
+                <button type="button" title="Zoom in" onClick={() => { zoomRef.current = THREE.MathUtils.clamp(zoomRef.current - 0.12, 0.16, 2.0); }} className="px-2.5 py-1.5 text-sm hover:bg-accent">＋</button>
+                <button type="button" title="Zoom out" onClick={() => { zoomRef.current = THREE.MathUtils.clamp(zoomRef.current + 0.12, 0.16, 2.0); }} className="border-t border-border px-2.5 py-1.5 text-sm hover:bg-accent">－</button>
+                <button type="button" title="Reset view" onClick={() => { zoomRef.current = 1; focusedPartRef.current = null; focusedDeviceRef.current = null; onPartFocusChange?.(null); onDeviceFocusChange?.(null); }} className="border-t border-border px-2.5 py-1.5 text-xs hover:bg-accent">⟳</button>
             </div>
-            <div className="pointer-events-none absolute bottom-3 left-3 rounded border border-slate-700/70 bg-[#06101fcc] px-2 py-1 text-[11px] text-slate-300 backdrop-blur">
+            <div className="pointer-events-none absolute bottom-3 left-3 rounded border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground backdrop-blur">
                 Click a component to open its child devices. Click a device for the second-level graph.
             </div>
         </div>

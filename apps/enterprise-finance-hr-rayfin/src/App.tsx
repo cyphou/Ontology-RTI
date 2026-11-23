@@ -5,7 +5,7 @@ import { absenceSummary, suppressSmallGroup, syntheticAbsence } from './services
 import { compensationSummary, syntheticCompensation } from './services/compensation.service';
 import { recruitmentSummary, requiresAttention, syntheticRecruitment } from './services/recruitment.service';
 import { buildPlanningDecisions, transitionDecisionStatus, type DecisionStatus } from './services/planning-decision.service';
-import { askDataAgent, type PlanningAnswer } from './services/data-agent.service';
+import { aggregateQuestions, askPlanningQuestion, isFabricIqConfigured, type PlanningAnswer } from './services/data-agent.service';
 import { evaluatePlanningScenario, planningDemoScenarios, planningDemoSteps, type PlanningDemoStep } from './services/planning-demo.service';
 import { loadPlanningMetrics, syntheticPlanningMetrics, type PlanningMetricsResult } from './services/planning-metrics.service';
 import { buildPlanningSeries, seriesMax, type PlanningWindow } from './services/planning-series.service';
@@ -45,10 +45,27 @@ function PlanningPulse({ metrics, window, onWindowChange }: { metrics: PlanningM
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('Enterprise Overview');
-  const [question, setQuestion] = useState('Where is spend variance affecting capacity?');
+  const fabricIqConfigured = isFabricIqConfigured();
+  const [question, setQuestion] = useState<string>(fabricIqConfigured ? aggregateQuestions[0] : 'Where is spend variance affecting capacity?');
   const [data, setData] = useState<PlanningMetricsResult>({ metrics: syntheticPlanningMetrics, state: 'fallback', message: 'Loading planning data...' });
   const [loading, setLoading] = useState(true);
   const [answer, setAnswer] = useState<PlanningAnswer>();
+  const [asking, setAsking] = useState(false);
+  const sourceLabels: Record<PlanningAnswer['source'], string> = {
+    'power-bi-fabric-iq': 'Power BI Fabric IQ',
+    agent: 'Fabric Data Agent',
+    fallback: 'Local planning engine',
+    'not-run': 'Not submitted',
+  };
+  async function submitQuestion() {
+    setAsking(true);
+    setAnswer(undefined);
+    try {
+      setAnswer(await askPlanningQuestion(question, metrics));
+    } finally {
+      setAsking(false);
+    }
+  }
   const [scenarioStatus, setScenarioStatus] = useState<'Draft' | 'In review' | 'Reviewed'>('Draft');
   const [demoStep, setDemoStep] = useState<PlanningDemoStep>('baseline');
   const [selectedScenarioId, setSelectedScenarioId] = useState('base');
@@ -88,7 +105,24 @@ export default function App() {
       {tab === 'Planning' && <div className="planning view-layout"><Heading eyebrow="AGGREGATE DECISION WORKSPACE" title="Planning map and review queue" detail="Select a portfolio signal, compare an aggregate scenario, then record a human review. No worker-level action is available." /><div className="decision-layout"><aside className="decision-queue" aria-label="Planning decision queue"><p className="eyebrow">REVIEW QUEUE</p>{decisions.map((decision) => <button type="button" className={selectedDecision?.id === decision.id ? 'selected' : ''} key={decision.id} onClick={() => setSelectedDecisionId(decision.id)}><span>{decision.status}</span><strong>{decision.scopeLabel}</strong><small>{decision.recommendedNextStep}</small></button>)}</aside><div className="decision-detail">{selectedDecision ? <><p className="eyebrow">{selectedDecision.status.toUpperCase()}</p><h3>{selectedDecision.scopeLabel}</h3><ul>{selectedDecision.evidence.map((item) => <li key={item}>{item}</li>)}</ul><p>{selectedDecision.recommendedNextStep}</p><div className="actions"><button type="button" disabled={selectedDecision.status !== 'new'} onClick={() => updateDecision('send-for-review')}>Send to Finance + HR review</button><button type="button" disabled={selectedDecision.status !== 'in-review'} onClick={() => updateDecision('record-review')}>Record human review</button></div></> : <p>No privacy-safe decision signal is available.</p>}</div></div><div className="stepper">{(Object.keys(planningDemoSteps) as PlanningDemoStep[]).map((step, index) => <button type="button" className={demoStep === step ? 'active' : ''} key={step} onClick={() => setDemoStep(step)}><span>{index + 1}</span>{planningDemoSteps[step].title}</button>)}</div><p>{planningDemoSteps[demoStep].detail}</p>{demoStep === 'scenario' && <div className="comparison"><label htmlFor="scenario">Synthetic planning assumption<select id="scenario" value={selectedScenarioId} onChange={(event) => setSelectedScenarioId(event.target.value)}>{planningDemoScenarios.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><p>{scenario.rationale}</p><div className="comparison-grid"><div><span>BASELINE</span><strong>{money(metrics.forecast)}</strong><small>{metrics.fte.toFixed(1)} aggregate FTE</small></div><div><span>SCENARIO</span><strong>{money(outcome.projectedSpend)}</strong><small>{outcome.projectedFte.toFixed(1)} aggregate FTE</small></div><div><span>TO BUDGET</span><strong>{money(outcome.projectedVariance)}</strong><small>Human review required</small></div></div></div>}<p>Scenario status: <strong>{scenarioStatus}</strong>. No employment decision is generated by this application.</p></div>}
       {tab === 'Exceptions' && <div className="view-layout"><Heading eyebrow="OPERATIONS REVIEW" title="Absence, recruitment & data quality" detail="Only aggregate signals are shown, with small-group suppression." /><div className="exception-grid"><article><div className="panel-label"><CalendarClock size={18} /> ABSENCE</div><strong>{absenceVisible ? `${absence.absenceDays.toFixed(1)} days` : 'Suppressed'}</strong><p>{absenceVisible ? `${(absence.absenceRate * 100).toFixed(1)}% of scheduled hours.` : 'Below the minimum group threshold.'}</p></article><article><div className="panel-label"><UserRoundPlus size={18} /> RECRUITMENT</div><strong>{recruitment.openings} openings</strong><p>{recruitment.activeCandidates} aggregate candidates. {requiresAttention(syntheticRecruitment) ? 'Coverage needs review.' : 'Coverage is within threshold.'}</p></article><article><div className="panel-label"><DatabaseZap size={18} /> DATA QUALITY</div><strong>Ready for review</strong><p>Planning measures are complete; small groups and all detail-level HR records are excluded.</p></article></div></div>}
       {tab === 'Graph' && <div className="view-layout"><Heading eyebrow="CONTEXT EXPLORER" title="Enterprise planning graph" detail="Select a domain or signal to inspect its evidence and open the corresponding decision view." /><GraphExplorer metrics={metrics} workforce={workforce} recruitment={recruitment} decisionCount={decisions.length} onNavigate={setTab} /></div>}
-      {tab === 'Ask Fabric IQ' && <div className="ask view-layout"><Heading eyebrow="GOVERNED Q&A" title="Ask Fabric IQ" detail="Questions are restricted to approved aggregate planning measures." /><label htmlFor="question">Planning question</label><div className="ask-row"><input id="question" value={question} onChange={(event) => setQuestion(event.target.value)} /><button type="button" onClick={() => void askDataAgent(question, metrics).then(setAnswer)}>Ask</button></div><div className="answer"><p>{answer?.text ?? 'Ask about aggregate spend, capacity, absence or recruitment. Individual HR records are not available.'}</p></div></div>}
+      {tab === 'Ask Fabric IQ' && <div className="ask view-layout">
+        <Heading eyebrow="GOVERNED Q&A" title="Ask Fabric IQ" detail={fabricIqConfigured
+          ? 'Choose an approved aggregate question for Power BI Fabric IQ.'
+          : 'Ask about aggregate planning measures only. Do not enter personal information.'} />
+        <div className="stepper" role="group" aria-label="Suggested aggregate questions">
+          {aggregateQuestions.map((prompt) => <button key={prompt} type="button" aria-pressed={question === prompt} disabled={asking} onClick={() => setQuestion(prompt)}>{prompt}</button>)}
+        </div>
+        <label htmlFor="question">Planning question</label>
+        <div className="ask-row">
+          <input id="question" value={question} readOnly={fabricIqConfigured || asking} onChange={(event) => setQuestion(event.target.value)} />
+          <button type="button" disabled={asking || !question.trim()} onClick={() => void submitQuestion()}>{asking ? 'Asking…' : 'Ask'}</button>
+        </div>
+        <div className="answer" aria-live="polite">
+          {answer && <p>Source: {sourceLabels[answer.source]}{answer.fallbackReason && ` · Fallback: ${answer.fallbackReason}`}</p>}
+          <p>{answer?.text ?? (asking ? 'Waiting for an answer…' : 'Ask about aggregate spend, capacity, absence or recruitment. Individual HR records are not available.')}</p>
+          {!!answer?.evidence?.length && <ul aria-label="Answer evidence">{answer.evidence.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul>}
+        </div>
+      </div>}
     </section>
   </main>;
 }

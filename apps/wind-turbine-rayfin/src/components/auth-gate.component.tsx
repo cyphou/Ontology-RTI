@@ -8,6 +8,7 @@
 import { type ReactNode } from "react";
 
 import { useAuth } from "@/hooks/auth.context";
+import { isLocalDemoMode } from "@/lib/local-demo-mode";
 
 interface AuthGateProps {
     children: ReactNode;
@@ -18,7 +19,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
     if (isLoading) {
         return (
-            <div className="flex min-h-screen items-center justify-center bg-background">
+            <div className="wind-app-shell flex min-h-screen items-center justify-center bg-background">
                 <div className="text-sm text-muted-foreground">
                     Connecting to Fabric…
                 </div>
@@ -27,8 +28,19 @@ export function AuthGate({ children }: AuthGateProps) {
     }
 
     if (!isAuthenticated) {
+        if (isLocalDemoMode()) {
+            return (
+                <>
+                    {children}
+                    <div role="status" className="fixed bottom-3 right-3 z-[300] rounded-lg border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-medium text-wind-warning shadow-lg">
+                        Local demo · Fabric authentication is not active
+                    </div>
+                </>
+            );
+        }
+
         return (
-            <div className="flex min-h-screen items-center justify-center bg-background p-4">
+            <div className="wind-app-shell flex min-h-screen items-center justify-center bg-background p-4">
                 <div className="w-full max-w-md text-center">
                     <h2 className="mb-2 text-lg font-semibold text-foreground">
                         Can't open this app outside Fabric

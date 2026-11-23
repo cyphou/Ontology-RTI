@@ -50,7 +50,7 @@ ontology, and natural‑language operations ("Ask Fabric IQ").
 - [x] **Scripted narration overlay** — a bottom-center caption layer narrates each demo-script step (title + jury-facing caption + `Step X of N` progress) via the pure `demoNarration` helper; shows during auto-play and manual steps with a dismiss control. Unit-tested (134 tests total).
 
 ### Platform
-- [x] **Fabric Data Agent seam** — “Ask Fabric IQ” routes to a real deployed Data Agent when `VITE_DATA_AGENT_URL` is set (source `fabriciq`), with graceful fallback to the ontology‑grounded engine (`ontology`) and a pure offline engine (`local`). UI now labels the active engine honestly and flags telemetry as **simulated**.
+- [x] **Fabric IQ (Power BI) web integration** — Configure an authenticated `VITE_FABRIC_IQ_URL` gateway to answer wind-farm analytics questions and display supporting sources. Quick operational questions stay local. The legacy Fabric Data Agent remains available when the Power BI gateway is not configured.
 - [x] **Real timeseries history** — replace seeded telemetry with persisted readings (Eventhouse/KQL) so sparklines and forecasts reflect actual data.
 - [x] **Twin signal thresholds from ontology** — drive Meter warn/alarm bounds from ontology property metadata instead of hardcoded constants.
 - [x] **Lazy‑load the Three.js scenes** — `React.lazy` + `Suspense` so the three chunk loads on demand (the chunk is already split; this defers it off the critical path).

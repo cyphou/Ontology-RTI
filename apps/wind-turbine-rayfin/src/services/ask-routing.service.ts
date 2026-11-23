@@ -12,7 +12,7 @@ export function normalizeAskQuestion(question: string): string {
 }
 
 // Lightweight intent router so deterministic operational Q&A avoids remote
-// round-trips while analytical prompts prefer the live Data Agent.
+// round-trips while analytical prompts prefer the configured analytics source.
 export function classifyAskIntent(question: string): AskIntent {
     const q = normalizeAskQuestion(question);
     if (!q) {
@@ -23,7 +23,7 @@ export function classifyAskIntent(question: string): AskIntent {
         /\b(trend|over time|history|historical)\b/,
         /(last\s+\d+|\bhour\b|\bday\b|\bweek\b|\bmonth\b)/,
         /\b(compare|correlation|distribution|average|median|percentile)\b/,
-        /(by site|per site|by country|per country)/,
+        /\b(?:by|per) (?:site|country|(?:wind )?farm)\b/,
     ];
     if (analyticsPatterns.some((p) => p.test(q))) {
         return "analytics";

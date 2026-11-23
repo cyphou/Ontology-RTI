@@ -9,7 +9,7 @@ import * as THREE from "three";
 
 // Shown inside the scene panel when WebGL cannot initialize at all, so the map/twin
 // area degrades to a calm message instead of a blank box or a thrown error.
-export const WEBGL_UNAVAILABLE_HTML = "<div style='padding:12px;color:#9aa3b2'>3D view unavailable in this environment. Data, alerts and dispatch remain available.</div>";
+export const WEBGL_UNAVAILABLE_HTML = "<div style='padding:12px;background:var(--color-card);color:var(--color-muted-foreground)'>3D view unavailable in this environment. Data, alerts and dispatch remain available.</div>";
 
 // Create a WebGL renderer that degrades gracefully in constrained hosts. Some
 // environments (sandboxed Fabric portal iframes, headless/software GL) reject the

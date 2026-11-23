@@ -31,11 +31,18 @@ all fallback-safe:
 |------|-------|------------|---------------------|
 | **Fabric host + client** | `src/lib/fabric-client.ts`, `src/fabric.generated.ts`, `fabric.yaml` | Provisioned by `rayfin` (workspace / item / tenant IDs land in `.env.local`); `getFabricClient()` proxies to the Fabric host via `postMessage` | Client no-ops locally |
 | **Live telemetry** | `src/services/live-telemetry.service.ts` | Set `VITE_LIVE_TELEMETRY_MODEL` to the deployed **OilGasRefinery** semantic model — DAX (Direct Lake over the Lakehouse) pulls real refinery / process-unit readings | Synthetic `buildFarm()` generator |
-| **Data Agent** | `src/services/data-agent.service.ts` | Set `VITE_DATA_AGENT_URL` — "Ask Fabric IQ" routes to the deployed Fabric Data Agent (source `fabriciq`) | Ontology-grounded engine (`ontology`), then pure offline engine (`local`) |
+| **Power BI Fabric IQ** | `src/App.tsx` | Set `VITE_FABRIC_IQ_URL` to an approved orchestration gateway; Ask Fabric IQ tries it first | Legacy Ask routing |
+| **Data Agent** | `src/services/data-agent.service.ts` | Set `VITE_DATA_AGENT_URL` for Scenario Lab and legacy Ask routing | Ontology-grounded engine, then local engine; quick operational prompts use the local fast path |
 
-The header badge and answer footers label the active source honestly
-(`Fabric Data Agent (live)` / `Ontology-grounded engine` / `Local engine (offline)`), and
-flag telemetry as **simulated** until `VITE_LIVE_TELEMETRY_MODEL` is set.
+Set the optional `VITE_FABRIC_IQ_URL` in `.env.local` and restart or rebuild. The browser sends
+an authenticated JSON `POST` with `credentials: include` and only `{ "question": "…" }`;
+it does not attach telemetry or metrics. The gateway must authenticate the session and return
+`{ "answer": "nonblank text", "evidence": ["optional source note"] }`. For cross-origin use,
+allow credentialed CORS from the app origin. Do not put credentials in any `VITE_` variable.
+
+Answers label **Power BI Fabric IQ**, **Fabric Data Agent**, **Ontology-grounded engine**, or
+**Local engine** as the source, and indicate when the IQ gateway failed and legacy routing took over.
+Scenario Lab is unchanged. Telemetry remains **simulated** until `VITE_LIVE_TELEMETRY_MODEL` is set.
 
 > `fabric.yaml` and `src/fabric.generated.ts` are intentionally empty stubs until a real
 > semantic-model connection is wired — this is by design, not a missing step. The Rayfin

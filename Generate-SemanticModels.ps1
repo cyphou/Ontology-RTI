@@ -114,18 +114,18 @@ $relationships = @{
     "WindTurbine" = @(
         @{Name="dimturbine_WindFarmId_dimwindfarm"; From="dimturbine.WindFarmId"; To="dimwindfarm.WindFarmId"}
         @{Name="dimblade_TurbineId_dimturbine"; From="dimblade.TurbineId"; To="dimturbine.TurbineId"}
-        @{Name="dimnacelle_TurbineId_dimturbine"; From="dimnacelle.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
-        @{Name="dimtower_TurbineId_dimturbine"; From="dimtower.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
+        @{Name="dimnacelle_TurbineId_dimturbine"; From="dimnacelle.TurbineId"; To="dimturbine.TurbineId"}
+        @{Name="dimtower_TurbineId_dimturbine"; From="dimtower.TurbineId"; To="dimturbine.TurbineId"}
         @{Name="dimsensor_TurbineId_dimturbine"; From="dimsensor.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
         @{Name="dimtechnician_WindFarmId_dimwindfarm"; From="dimtechnician.WindFarmId"; To="dimwindfarm.WindFarmId"; Inactive=$true}
-        @{Name="dimweatherstation_WindFarmId_dimwindfarm"; From="dimweatherstation.WindFarmId"; To="dimwindfarm.WindFarmId"; Inactive=$true}
-        @{Name="dimtransformer_WindFarmId_dimwindfarm"; From="dimtransformer.WindFarmId"; To="dimwindfarm.WindFarmId"; Inactive=$true}
-        @{Name="factpoweroutput_TurbineId_dimturbine"; From="factpoweroutput.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
-        @{Name="factalert_TurbineId_dimturbine"; From="factalert.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
+        @{Name="dimweatherstation_WindFarmId_dimwindfarm"; From="dimweatherstation.WindFarmId"; To="dimwindfarm.WindFarmId"}
+        @{Name="dimtransformer_WindFarmId_dimwindfarm"; From="dimtransformer.WindFarmId"; To="dimwindfarm.WindFarmId"}
+        @{Name="factpoweroutput_TurbineId_dimturbine"; From="factpoweroutput.TurbineId"; To="dimturbine.TurbineId"}
+        @{Name="factalert_TurbineId_dimturbine"; From="factalert.TurbineId"; To="dimturbine.TurbineId"}
         @{Name="factalert_SensorId_dimsensor"; From="factalert.SensorId"; To="dimsensor.SensorId"}
-        @{Name="factmaintenanceevent_TurbineId_dimturbine"; From="factmaintenanceevent.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
+        @{Name="factmaintenanceevent_TurbineId_dimturbine"; From="factmaintenanceevent.TurbineId"; To="dimturbine.TurbineId"}
         @{Name="factmaintenanceevent_TechnicianId_dimtechnician"; From="factmaintenanceevent.TechnicianId"; To="dimtechnician.TechnicianId"}
-        @{Name="sensortelemetry_TurbineId_dimturbine"; From="sensortelemetry.TurbineId"; To="dimturbine.TurbineId"; Inactive=$true}
+        @{Name="sensortelemetry_TurbineId_dimturbine"; From="sensortelemetry.TurbineId"; To="dimturbine.TurbineId"}
         @{Name="sensortelemetry_SensorId_dimsensor"; From="sensortelemetry.SensorId"; To="dimsensor.SensorId"; Inactive=$true}
     )
     "Healthcare" = @(
@@ -345,11 +345,11 @@ $measures = @{
             @{Name="Tower Count"; DAX="COUNTROWS(dimtower)"; Format=$null}
         )
         "dimsensor" = @(
-            @{Name="Sensor Count"; DAX="COUNTROWS(dimsensor)"; Format=$null}
+            @{Name="Sensor Count"; DAX="CALCULATE(COUNTROWS(dimsensor), KEEPFILTERS(TREATAS(VALUES(dimturbine[TurbineId]), dimsensor[TurbineId])))"; Format="#,##0"}
         )
         "dimtechnician" = @(
-            @{Name="Technician Count"; DAX="COUNTROWS(dimtechnician)"; Format=$null}
-            @{Name="Avg Years Experience"; DAX="AVERAGE(dimtechnician[YearsExperience])"; Format="#,0.0"}
+            @{Name="Technician Count"; DAX="CALCULATE(COUNTROWS(dimtechnician), KEEPFILTERS(TREATAS(VALUES(dimwindfarm[WindFarmId]), dimtechnician[WindFarmId])))"; Format="#,##0"}
+            @{Name="Avg Years Experience"; DAX="CALCULATE(AVERAGE(dimtechnician[YearsExperience]), KEEPFILTERS(TREATAS(VALUES(dimwindfarm[WindFarmId]), dimtechnician[WindFarmId])))"; Format="#,0.0"}
         )
         "dimweatherstation" = @(
             @{Name="Weather Station Count"; DAX="COUNTROWS(dimweatherstation)"; Format=$null}

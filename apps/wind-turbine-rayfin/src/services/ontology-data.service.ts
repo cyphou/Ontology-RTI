@@ -442,12 +442,12 @@ export function answerQuestion(
     }
 
     const top = siteRanked[0];
-    return `Fleet output is ${fleetMw} MW across ${bySite.size} ontology site(s). Top site: ${top.name} (${(top.kw / 1000).toFixed(2)} MW). ${alarms.length} alarm, ${warnings.length} warning. ${notes.length} dispatch note(s) on record.`;
+    return `Fleet output is ${fleetMw} MW across ${bySite.size} site(s). Top site: ${top.name} (${(top.kw / 1000).toFixed(2)} MW). ${alarms.length} alarm, ${warnings.length} warning. ${notes.length} dispatch note(s) on record.`;
 }
 
 /**
- * Answer a question grounded in the ontology backend (registered sites +
- * dispatch-note history) combined with the live telemetry `context`.
+ * Answer using Rayfin app data (registered sites and dispatch-note history)
+ * combined with the current telemetry context.
  * Throws if the backend is unreachable so callers can fall back locally.
  */
 export async function askOntology(
@@ -465,7 +465,7 @@ export async function askOntology(
     // Only treat the link as down when BOTH backend reads fail, so the caller's
     // offline fallback is reserved for a genuinely unreachable backend.
     if (sitesResult.status === "rejected" && notesResult.status === "rejected") {
-        throw sitesResult.reason instanceof Error ? sitesResult.reason : new Error("Ontology backend unreachable");
+        throw sitesResult.reason instanceof Error ? sitesResult.reason : new Error("Rayfin app backend unreachable");
     }
     const degraded = sitesResult.status === "rejected" || notesResult.status === "rejected";
 

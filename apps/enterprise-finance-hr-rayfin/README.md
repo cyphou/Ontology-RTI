@@ -6,6 +6,21 @@ The intended Fabric workspace is `<workspace-id>`. Its Lakehouse is documented f
 
 The semantic model query uses its actual `Budget`, `Actual`, `Forecast`, `Headcount`, `FTE`, `Variance`, and `Variance %` measures. Local synthetic fallbacks demonstrate total compensation, payroll cost per FTE, scheduled/worked/approved/overtime rates, absence rates, requisitions, openings, candidate pipeline, offers, acceptance, and hires without revealing detail rows. The optional Data Agent endpoint must be an authenticated gateway or Fabric-hosted service. RTI is optional. No token, secret, employee data, or personal identifier belongs in a `VITE_` variable.
 
+## Ask Fabric IQ
+
+Set the optional `VITE_FABRIC_IQ_URL` in `.env.local` and restart or rebuild to try the
+Power BI Fabric IQ orchestration gateway first. The app offers approved aggregate questions
+about spend, FTE capacity, absence, and recruitment. The browser sends a JSON `POST` with
+`credentials: include` and only `{ "question": "…" }` — no planning metrics or HR records.
+The gateway must authenticate the session and return a nonblank `answer` string and optional
+`evidence` string array. For cross-origin use, allow credentialed CORS from the app origin.
+
+The gateway must enforce aggregate-only access and responses (including evidence), apply
+small-group suppression, and not return individual records or produce automated HR decisions.
+Leave the URL blank for the existing planning Q&A (Fabric Data Agent via `VITE_DATA_AGENT_URL`,
+then the local planning engine). If the IQ gateway fails, the same legacy routing handles the
+approved question; the UI names the actual source and indicates the fallback.
+
 ## Planning demo
 
 The dashboard retains Enterprise Overview, Finance, Workforce, Planning, Exceptions, Graph, and Ask Fabric IQ views. Compensation is presented in Finance; Time & Attendance (GTA) is presented in Workforce; and Absence, Recruitment, and Data Quality are presented together in Exceptions. Each view uses grouped measures only, with small absence groups suppressed.

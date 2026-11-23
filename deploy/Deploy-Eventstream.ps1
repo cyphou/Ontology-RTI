@@ -12,7 +12,7 @@
 .PARAMETER WorkspaceId
     The Fabric workspace GUID.
 .PARAMETER OntologyType
-    Domain key: OilGasRefinery, SmartBuilding, ManufacturingPlant, ITAsset, WindTurbine, Healthcare.
+    Domain key: OilGasRefinery, SmartBuilding, ManufacturingPlant, ITAsset, WindTurbine, Healthcare, SolarFarm.
 .PARAMETER EventstreamName
     Display name (auto-derived from OntologyType if omitted).
 .PARAMETER KqlDatabaseId
@@ -36,6 +36,7 @@ $domainConfig = @{
     ITAsset            = @{ Name = "ITTelemetryStream";           EH = "ITTelemetryEH";           Table = "ServerMetric" }
     WindTurbine        = @{ Name = "WindTelemetryStream";         EH = "WindTelemetryEH";         Table = "TurbineReading" }
     Healthcare         = @{ Name = "HealthcareTelemetryStream";  EH = "HealthcareTelemetryEH";   Table = "PatientVitals" }
+    SolarFarm          = @{ Name = "SolarFarmTelemetryStream";    EH = "SolarTelemetryEH";        Table = "SolarTelemetryRaw" }
     EnterpriseFinanceHR = @{ Name = "EnterpriseFinanceHRPlanningStream"; EH = "EnterpriseFinanceHREH"; Table = "PlanningException" }
 }
 

@@ -14,6 +14,8 @@ import {
 import { getRayfinClient } from "@/lib/rayfin-client";
 
 export interface IAuthService {
+    /** Subscribe to changes in the current Rayfin session. */
+    onSessionChange(callback: (session: OpaqueSession | null) => void): () => void;
     /**
      * Try to acquire a session via the embedded (iframe) Fabric flow
      * without any UI. Returns `null` when not running inside a Fabric
@@ -76,5 +78,9 @@ class RayfinAuthService implements IAuthService {
 
     async initEmbeddedAuth(): Promise<OpaqueSession | null> {
         return sdkInitEmbeddedAuth(this.client.auth, this.fabricOptions);
+    }
+
+    onSessionChange(callback: (session: OpaqueSession | null) => void): () => void {
+        return this.client.auth.onSessionChange(callback);
     }
 }
