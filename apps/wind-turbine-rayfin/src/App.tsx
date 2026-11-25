@@ -5,8 +5,7 @@
 // </copyright>
 //-----------------------------------------------------------------------
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
-import { lazyRetry } from "@/lib/lazy-retry";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { isLocalDemoMode } from "@/lib/local-demo-mode";
 import { WindFleetReport, WindVision } from "@/components/wind-fleet-dashboard";
 import { PowerBIReport } from "@/components/powerbi-report";
@@ -96,7 +95,9 @@ export type {
 } from "@/services/demo-experience.service";
 import { SceneErrorBoundary } from "@/components/SceneErrorBoundary";
 import { isTeamsAlertConfigured, postTeamsAlert } from "@/services/teams-alert.service";
-import type { TwinPartKey } from "@/scenes/TurbineTwinScene";
+// Bundle scenes with the app so navigating to them needs no late chunk fetch.
+import WindFarmScene from "@/scenes/WindFarmScene";
+import TurbineTwinScene, { type TwinPartKey } from "@/scenes/TurbineTwinScene";
 
 type TurbineStatus = "healthy" | "warning" | "alarm";
 
@@ -1208,9 +1209,6 @@ export function sourceLabel(source: AskResult["source"]): string {
     }
 }
 
-const LazyWindFarmScene = lazyRetry(() => import("@/scenes/WindFarmScene"));
-const LazyTurbineTwinScene = lazyRetry(() => import("@/scenes/TurbineTwinScene"));
-
 type StatusFilter = TurbineStatus | "all";
 
 function Sparkline({ values, color = "#6ee7ff", forecast }: { values: number[]; color?: string; forecast?: { value: number; lo: number; hi: number } }) {
@@ -2149,6 +2147,9 @@ function RelationshipGraph({ turbines, sites, selectedId, statusFilter, onSelect
 }
 
 function App() {
+    const dataAgentWebUrl = import.meta.env.VITE_DATA_AGENT_WEB_URL?.trim();
+    const isDataAgentWebUrlAllowed = dataAgentWebUrl
+        && /^https:\/\/(?:app\.fabric\.microsoft\.com|msit\.fabric\.microsoft\.com|app\.powerbi\.com|msit\.powerbi\.com)(?:\/|$)/i.test(dataAgentWebUrl);
     const initialRoute = parseHash();
     const [seed, setSeed] = useState(0);
     const [selectedId, setSelectedId] = useState(initialRoute.selectedId ?? "SITE-TX-WT-01");
@@ -4089,9 +4090,7 @@ function App() {
                     {view === "map" && (
                         <div className="relative h-full min-h-[420px] md:min-h-[520px]">
                             <SceneErrorBoundary label="Fleet map">
-                                <Suspense fallback={<div className="h-full w-full animate-pulse bg-[#051020]" />}>
-                                    <LazyWindFarmScene turbines={turbines} sites={sites} selectedId={selected.id} dimmedIds={dimmedIds} paused={!live} onSelect={openTurbine} />
-                                </Suspense>
+                                <WindFarmScene turbines={turbines} sites={sites} selectedId={selected.id} dimmedIds={dimmedIds} paused={!live} onSelect={openTurbine} />
                             </SceneErrorBoundary>
 
                             <div className="absolute left-2 right-2 top-2 rounded-lg border border-border bg-card/95 p-2 backdrop-blur sm:left-3 sm:right-auto sm:max-w-[78%] lg:right-[350px] lg:max-w-[calc(100%-366px)]">
@@ -4262,9 +4261,7 @@ function App() {
 
                                     <div className="relative h-[480px] overflow-hidden rounded-xl border border-border bg-[#051020]">
                                         <SceneErrorBoundary label="Digital twin">
-                                            <Suspense fallback={<div className="h-full w-full animate-pulse bg-[#051020]" />}>
-                                                <LazyTurbineTwinScene turbine={selected} paused={!live} focusPart={demoFocusPart} onPartFocusChange={setFocusedTwinPart} onDeviceFocusChange={setFocusedTwinDevice} deviceGraph={twinDeviceGraph} />
-                                            </Suspense>
+                                            <TurbineTwinScene turbine={selected} paused={!live} focusPart={demoFocusPart} onPartFocusChange={setFocusedTwinPart} onDeviceFocusChange={setFocusedTwinDevice} deviceGraph={twinDeviceGraph} />
                                         </SceneErrorBoundary>
                                         <div className="absolute left-3 top-3 rounded-lg border border-border bg-card/95 px-3 py-2 backdrop-blur">
                                             <p className="text-sm font-semibold">{selected.id}</p>
@@ -5260,6 +5257,19 @@ function App() {
                                     <p>Ask a question, explore the answer and check its source.</p>
                                     <p className="ask-context-note">Fleet snapshot: {liveView ? "Fabric telemetry" : "simulated telemetry"}.</p>
                                     <p className="ask-context-note">Questions are sent individually; previous messages are not included as context.</p>
+                                    {!isLocalDemoMode() && dataAgentWebUrl && (
+                                        isDataAgentWebUrlAllowed ? (
+                                            <div className="mt-3">
+                                                <a href={dataAgentWebUrl} target="_blank" rel="noopener noreferrer"
+                                                    className="inline-block rounded-lg border border-border px-3 py-2 text-sm font-semibold text-primary hover:bg-accent">
+                                                    Open Wind Data Agent in Fabric ↗
+                                                </a>
+                                                <p className="ask-context-note">Opens a separate Fabric chat. Your account needs access to the agent and its data; this chat stays separate.</p>
+                                            </div>
+                                        ) : (
+                                            <p role="alert" className="ask-context-note">Data Agent link must use an approved Fabric or Power BI HTTPS host.</p>
+                                        )
+                                    )}
                                 </header>
                                 {/* Hero: ask box */}
                                 <div className="ask-composer relative overflow-hidden rounded-2xl p-5">

@@ -1,7 +1,7 @@
 # Wind Turbine Rayfin App — Roadmap
 
 > Geo wind‑twin command center built on Fabric Rayfin (React 19 + Three.js + Vitest).
-> Last updated: 2026‑07‑14
+> Last updated: 2026‑11‑25
 
 ---
 
@@ -14,6 +14,9 @@ ontology, and natural‑language operations ("Ask Fabric IQ").
 ---
 
 ## ✅ Shipped (current build)
+
+These are implemented capabilities, not a claim that every optional backend
+integration is configured or validated in the deployed app.
 
 | Area | Capability |
 |------|------------|
@@ -33,12 +36,69 @@ ontology, and natural‑language operations ("Ask Fabric IQ").
 | **Alarm automation** | Auto‑writes a `DispatchNote` the first time a turbine crosses into alarm (deduped per onset) |
 | **Predictive work orders** | Raise a structured, tracked `MaintenanceOrder` from a turbine — suspected component + P1/P2/P3 priority derived from the anomaly escalation forecast, planned curtailment/downtime and projected energy impact pulled from the what‑if simulator; operator‑gated, fallback‑safe |
 | **Deep‑linking** | `view` + `selectedId` encoded in the URL hash for shareable views |
-| **Ask Fabric IQ** | Grounded NL Q&A over telemetry + sites + notes, suggested questions |
+| **Ask IQ** | Suggested questions and labeled local/operational fallback; optional separate Fabric Data Agent link; Power BI answers in this chat require an authenticated Fabric IQ gateway |
 | **Ontology backend** | `WindSite` + `DispatchNote` + `SensorThreshold` + `MaintenanceOrder` + `TurbineDevice` entities, ensure‑sites bootstrap, dispatch note / work-order persistence, twin graph hierarchy persistence |
 | **Twin graph authoring** | In-app Twin Graph Admin for backend edits (label/property/unit/note/camera vectors/order), with save/reset/add/delete actions and live scene refresh |
 | **Shell** | Menu‑driven nav rail (with badges), KPI header strip, pause/resume, refresh interval, turbine detail modal |
 | **Bundle** | Three.js split into its own cached chunk via `manualChunks` |
-| **Quality** | 115+ passing tests, clean `build:fabric`, one‑command `rayfin up` deploy |
+| **Quality** | 181 passing Vitest tests and a verified `build:fabric`; deployment target must be checked before publishing |
+
+---
+
+## 🔐 Priority: private Fabric deployment and delegated insights
+
+### Baseline — 2026-11-25
+
+- The current frontend was deployed to the existing private Wind app. Static
+  hosting remains protected, and runtime settings were not changed.
+- The local Rayfin deployment registry currently points to a different item in
+  the target workspace. Do not run an unqualified `rayfin up` or
+  `rayfin up staticapp deploy` until the intended item is explicitly verified.
+  A full `rayfin up` also applies runtime settings and database migrations.
+- A delegated model query returned 5 wind farms and 15 turbines. The latest
+  sensor date was **2024-11-20**; this is historical demo data,
+  not evidence of a current live feed. Telemetry remains simulated in the
+  deployed build until source freshness is addressed.
+- The Ask IQ UI has fallback behavior, but no authenticated Fabric IQ gateway
+  is configured. A successful CLI or MCP query does not validate the app's
+  browser SSO or a per-user gateway.
+- The protected host returned 401 for an anonymous top-level request to
+  `auth-redirect.html`. An authenticated callback and a delegated browser-to-
+  gateway token have not been proven. Do not make the app public to bypass this.
+  The report previously opened after manual Power BI sign-in; automatic SSO
+  remains unverified.
+- `WindTurbine-DataAgent` was published on this tenant's FT1 workspace against
+  `WindTurbine Demo`. An MCP question returned 5 farms and 15 turbines, matching
+  the model measures. This confirms the tested tenant, not general FT1 support:
+  Microsoft documents paid F2+ or P1+ as the usual prerequisite.
+- The deployed app is not connected to the agent. Its legacy Data Agent client
+  does not implement the complete published MCP protocol or a delegated
+  browser-to-gateway identity flow; do not put Fabric tokens in `VITE_*`.
+- Ask IQ can optionally link to the agent's separate Fabric chat via
+  `VITE_DATA_AGENT_WEB_URL`; access is governed by each user's Fabric
+  permissions. This link is configured in the deployed Wind build, but its
+  browser rendering still needs verification. It does not connect the in-app
+  chat to the agent.
+
+### Delivery order and acceptance gates
+
+| Priority | Work | Done when |
+|----------|------|-----------|
+| **P0 — Safe releases** | Establish an isolated, repeatable Rayfin target for the existing Wind item; retain a verified rollback bundle and keep deployment metadata out of Git. | A dry run identifies the intended workspace and item, the build contains the correct app configuration, and a frontend-only release preserves protected hosting and runtime settings. |
+| **P0 — Embedded authentication** | Validate the Rayfin Fabric handoff in the deployed app, including reload, session expiry and recovery. Investigate the previously observed portal loading state. | A signed-in user can open and reload the app reliably; an unauthorized user is denied; failures are visible without weakening private hosting. |
+| **P1 — Delegated identity proof** | Prove a supported callback and browser-to-gateway user-token flow compatible with the protected app; validate the token's audience and correlate the user to the app session. | An authorized user obtains a delegated gateway session, mismatched or unauthorized identities are rejected, and token acquisition, expiry and recovery work without exposing credentials or making the app public. |
+| **P1 — Trustworthy telemetry** | Connect a maintained telemetry source and semantic model; define the freshness objective with the data owner. Show source and last-update time, and explicitly label stale, historical or simulated data. | Current and stale fixtures exercise the UI, model results match the displayed fleet, and freshness is verified end to end before enabling the live path. |
+| **P1 — Power BI report** | Validate the configured report embed with delegated user access and its actual workspace permissions. | An authorized user can open the report and an unauthorized user cannot; any sign-in or consent requirement is clearly surfaced. |
+| **P2 — Fabric IQ** | Build and deploy an authenticated application gateway and orchestrator for the approved model. Validate the incoming user identity and use delegated OAuth for Fabric IQ; never place tokens in `VITE_*` settings. | Two users with different permissions receive appropriately scoped answers with source evidence; denied, expired and unavailable states are tested. |
+| **P2 — Wind Data Agent** | Connect the published Wind agent through an authenticated gateway implementing the published MCP protocol and delegated user identity. | The agent answers from the intended model and the app preserves each caller's permissions end to end. |
+| **P3 — Work IQ (optional)** | Define the business scenario and allowed operations before enabling a separate gateway. Review tenant policy, administrator consent and the permission's read/write scope. | Security and business owners explicitly approve the scope, and tests demonstrate permitted actions and denied operations. |
+| **P3 — Operations** | Add release health checks, telemetry freshness monitoring, accessible error states and a tested rollback procedure. | A release checklist records target, build, auth, data, report and gateway checks; rollback is rehearsed without database changes. |
+
+Safe targeting precedes every release. Embedded authentication is a prerequisite
+for validating user-specific data and insights; telemetry and report validation
+can then proceed in parallel. Fabric IQ and optional Work IQ require the delegated
+identity proof plus their own gateway and consent decisions: a Rayfin session is
+not itself a downstream access token.
 
 ---
 
@@ -50,10 +110,10 @@ ontology, and natural‑language operations ("Ask Fabric IQ").
 - [x] **Scripted narration overlay** — a bottom-center caption layer narrates each demo-script step (title + jury-facing caption + `Step X of N` progress) via the pure `demoNarration` helper; shows during auto-play and manual steps with a dismiss control. Unit-tested (134 tests total).
 
 ### Platform
-- [x] **Fabric IQ (Power BI) web integration** — Configure an authenticated `VITE_FABRIC_IQ_URL` gateway to answer wind-farm analytics questions and display supporting sources. Quick operational questions stay local. The legacy Fabric Data Agent remains available when the Power BI gateway is not configured.
-- [x] **Real timeseries history** — replace seeded telemetry with persisted readings (Eventhouse/KQL) so sparklines and forecasts reflect actual data.
+- [~] **Fabric IQ (Power BI) web integration** — The UI supports an authenticated `VITE_FABRIC_IQ_URL` gateway and labeled fallbacks; the gateway and delegated end-to-end flow still need deployment and validation.
+- [~] **Persisted timeseries history** — The query path exists, but a fresh source, freshness labeling and deployed browser validation are still required before describing telemetry as live.
 - [x] **Twin signal thresholds from ontology** — drive Meter warn/alarm bounds from ontology property metadata instead of hardcoded constants.
-- [x] **Lazy‑load the Three.js scenes** — `React.lazy` + `Suspense` so the three chunk loads on demand (the chunk is already split; this defers it off the critical path).
+- [x] **Reliable 3D scene loading** — bundle scene code with the app entry to avoid on-demand scene chunk failures; Three.js remains a separate cached startup chunk.
 - [x] **Alarm log & acknowledgement workflow** — active alarms list with persisted ack state (who/when) + auto `DispatchNote` on alarm onset.
 - [x] **URL/state deep‑linking** — `view` + `selectedId` encoded in the URL for shareable views.
 

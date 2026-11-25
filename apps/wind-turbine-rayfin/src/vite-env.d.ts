@@ -17,6 +17,8 @@ interface ImportMetaEnv {
   readonly VITE_FABRIC_IQ_URL?: string;
   /** Authenticated application gateway for Microsoft 365 Work IQ questions. */
   readonly VITE_WORK_IQ_URL?: string;
+  /** Optional link to a Data Agent in the Fabric portal; not an API endpoint. */
+  readonly VITE_DATA_AGENT_WEB_URL?: string;
   /** Power BI report and workspace IDs for the secure embedded report view. */
   readonly VITE_POWERBI_REPORT_ID?: string;
   readonly VITE_POWERBI_WORKSPACE_ID?: string;

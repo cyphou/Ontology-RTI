@@ -321,7 +321,7 @@ gateway for Power BI questions:
 | **Fabric host + client** | `src/lib/fabric-client.ts`, `src/fabric.generated.ts`, `fabric.yaml` | Provisioned by `rayfin` (workspace / item / tenant IDs land in `.env.local`); `getFabricClient()` proxies to the Fabric host via `postMessage` | Client no-ops locally |
 | **Telemetry** | `src/services/live-telemetry.service.ts` | Register a semantic-model alias in `fabric.yaml` and set `VITE_LIVE_TELEMETRY_MODEL` to that alias; freshness depends on the source | Synthetic `buildFarm()` generator |
 | **Fabric IQ (Power BI)** | [Shared gateway client](../shared/fabric-iq.ts) | Set `VITE_FABRIC_IQ_URL` to the authenticated Wind route | Existing Data Agent or operational engine when not configured |
-| **Fabric Data Agent** | `src/services/data-agent.service.ts` | Optional legacy `VITE_DATA_AGENT_URL` | Rayfin app-data engine, then local engine |
+| **Fabric Data Agent** | `src/services/data-agent.service.ts` | Legacy gateway integration; not configured for the current Wind deployment | Rayfin app-data engine, then local engine |
 
 The header badge and answer footers label the active source honestly
 (`Fabric IQ · Power BI` / `Fabric Data Agent (live)` / `Rayfin operational fallback` /
@@ -353,7 +353,13 @@ Ontology; deterministic fallback answers do not claim a confidence percentage.
 3. **Run the app**: `npm run dev`, then open http://localhost:5173.
 4. **Run the tests**: `npm test` (Vitest).
 5. **Build for Fabric**: `npm run build:fabric`.
-6. **Deploy**: `rayfin up`.
+6. **Deploy**: first verify the workspace and item recorded for this project.
+   Preview with `rayfin up --dry-run --workspace-id <workspace-id> --item-name <item-name>`.
+   A full `rayfin up` also changes runtime settings and applies database
+   migrations. `rayfin up staticapp deploy` uses the active recorded deployment
+   and can update redirect/auth settings if the host changes; do not run it if
+   that record points to another item. Keep hosting protected and see
+   [ROADMAP.md](ROADMAP.md) for the current release and authentication gates.
 7. **Open the Fabric shell**: open the artifact in the Fabric portal and append
    `&devUri=http://localhost:5173` to preview local changes inside the host.
 
@@ -503,8 +509,18 @@ follow-up questions must therefore include their own context. **New chat** clear
 the displayed conversation and local answer cache. Press Enter to send, or
 Shift+Enter for a new line.
 
-Without `VITE_FABRIC_IQ_URL`, the existing Data Agent route is still available
-via `VITE_DATA_AGENT_URL`. Keep credentials on the server. With neither answer endpoint configured, the Rayfin/local operational demo remains available.
+The legacy `VITE_DATA_AGENT_URL` client is not a complete client for a published
+Fabric Data Agent MCP endpoint. Do not point it directly at MCP or put credentials
+in `VITE_*` settings. `WindTurbine-DataAgent` has been published and tested
+against `WindTurbine Demo` in the target FT1 tenant, but the app is not yet
+connected to it. Set `VITE_DATA_AGENT_WEB_URL` to the agent's Fabric portal URL
+to offer a separate chat link in Ask IQ; users need access to the agent and its
+source, and the in-app chat remains independent. This link is hidden in local
+demo mode. A secure MCP gateway and delegated authentication are required
+before enabling the integration. Microsoft documents paid F2+ or P1+ as the
+usual capacity prerequisite; this tenant's result does not establish general
+FT1 support.
+With neither answer endpoint configured, the Rayfin/local operational demo remains available.
 
 
 ## Related

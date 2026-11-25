@@ -101,6 +101,32 @@ describe("Power BI report embed", () => {
 });
 
 describe("Wind assistant conversation", () => {
+    it("offers a separate Fabric Data Agent link only outside local demo mode", () => {
+        window.history.replaceState(null, "", "/#/ask");
+        vi.stubEnv("VITE_DATA_AGENT_WEB_URL", "https://msit.powerbi.com/groups/workspace/aiskills/agent");
+        const { rerender } = render(<App />);
+        expect(screen.queryByRole("link", { name: /Open Wind Data Agent in Fabric/ })).not.toBeInTheDocument();
+        localDemoModeMock.mockReturnValue(false);
+        rerender(<App />);
+        const agentLink = screen.getByRole("link", { name: /Open Wind Data Agent in Fabric/ });
+        expect(agentLink).toHaveAttribute("href", "https://msit.powerbi.com/groups/workspace/aiskills/agent");
+        expect(agentLink).toHaveAttribute("target", "_blank");
+        expect(agentLink).toHaveAttribute("rel", "noopener noreferrer");
+        expect(screen.getByText(/Opens a separate Fabric chat/)).toBeVisible();
+        vi.stubEnv("VITE_DATA_AGENT_WEB_URL", "");
+        rerender(<App />);
+        expect(screen.queryByRole("link", { name: /Open Wind Data Agent in Fabric/ })).not.toBeInTheDocument();
+    });
+
+    it("reports an invalid Data Agent portal link instead of rendering it", () => {
+        window.history.replaceState(null, "", "/#/ask");
+        localDemoModeMock.mockReturnValue(false);
+        vi.stubEnv("VITE_DATA_AGENT_WEB_URL", "https://example.com/agent");
+        render(<App />);
+        expect(screen.queryByRole("link", { name: /Open Wind Data Agent in Fabric/ })).not.toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent("Data Agent link must use an approved Fabric or Power BI HTTPS host.");
+    });
+
     it("shows that Work IQ is disabled in local demo mode without sending a request", async () => {
         window.history.replaceState(null, "", "/#/ask");
         vi.stubEnv("VITE_WORK_IQ_URL", "/api/work-iq/wind");
