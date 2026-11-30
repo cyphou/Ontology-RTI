@@ -1,0 +1,19 @@
+.security-notice { display: flex; align-items: flex-start; gap: 13px; padding: 18px 20px; border: 1px solid #e8c58c; border-radius: 18px; background: #fff7e8; color: #70480e; }
+.security-notice > svg { flex: 0 0 auto; margin-top: 2px; }
+.security-notice strong { font-family: 'Manrope', sans-serif; }
+.security-notice p { margin: 6px 0 0; line-height: 1.55; }
+.security-section-heading { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.security-section-heading h3 { margin: 0; font-family: 'Manrope', sans-serif; font-size: 1.2rem; }
+.security-section-heading > span { color: #596c70; font-size: 12px; }
+.security-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.security-card { min-width: 0; padding: 20px; border: 1px solid #dce8e4; border-radius: 18px; background: #fff; box-shadow: 0 8px 24px rgba(24,56,61,.045); }
+.security-card-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 13px; background: #e5f6ef; color: #075957; }
+.security-card h4 { margin: 14px 0 8px; font-family: 'Manrope', sans-serif; font-size: 1rem; }
+.security-card p, .security-footer { margin: 0; color: #53656a; font-size: 14px; line-height: 1.55; }
+.security-card p + p { margin-top: 10px; }
+.security-footer { padding: 0 2px; }
+@media (max-width: 640px) {
+  .security-grid { grid-template-columns: 1fr; }
+  .security-section-heading { align-items: flex-start; flex-direction: column; }
+  .security-notice, .security-card { padding: 16px; }
+}

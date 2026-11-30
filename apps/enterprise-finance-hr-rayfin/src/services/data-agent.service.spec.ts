@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aggregateQuestions, askDataAgent, askPlanningQuestion, localPlanningAnswer } from "./data-agent.service";
+import { aggregateQuestions, askDataAgent, askPlanningQuestion, dataAgentPortalUrl, localPlanningAnswer } from "./data-agent.service";
 import { syntheticPlanningMetrics } from "./planning-metrics.service";
 
 describe("Data Agent planning seam", () => {
+    it("only builds an agent portal link for valid workspace and agent IDs", () => {
+        const workspace = "2a3935bc-2e9c-4beb-b81f-b34b95622f4d";
+        const agent = "7f20a817-76c6-4299-b3c1-bd770c468238";
+        expect(dataAgentPortalUrl(workspace, agent)).toBe(`https://app.fabric.microsoft.com/groups/${workspace}/aiskills/${agent}`);
+        expect(dataAgentPortalUrl(workspace, "https://example.com")).toBeUndefined();
+        expect(dataAgentPortalUrl("", agent)).toBeUndefined();
+    });
     it("returns a deterministic local planning answer when no endpoint is configured", async () => {
         const answer = await askDataAgent("What changed?", syntheticPlanningMetrics, undefined);
         expect(answer.source).toBe("fallback");

@@ -422,6 +422,136 @@
           "altText": "Offers extended per fiscal period; only four periods record an offer, one each."
         }
       ]
+    },
+    {
+      "name": "Workforce structure",
+      "storyNote": "Review synthetic headcount, FTE and compensation by department, job family and job level. Age and sex are not present in the governed source model.",
+      "visuals": [
+        {
+          "type": "logo",
+          "x": 16,
+          "y": 16,
+          "w": 228,
+          "h": 60,
+          "image": "assets/logos/enterprise-finance-hr.png",
+          "plain": true
+        },
+        {
+          "type": "slicer",
+          "title": "Fiscal period",
+          "x": 888,
+          "y": 16,
+          "w": 180,
+          "h": 60,
+          "category": "dimfiscalperiod[PeriodName]",
+          "altText": "Select one synthetic fiscal period so headcount and FTE are interpreted as a point-in-time snapshot."
+        },
+        {
+          "type": "slicer",
+          "title": "Legal entity",
+          "x": 1084,
+          "y": 16,
+          "w": 180,
+          "h": 60,
+          "category": "dimlegalentity[LegalEntityName]",
+          "altText": "Dropdown that filters the page to one synthetic legal entity."
+        },
+        {
+          "type": "card",
+          "title": "Headcount snapshots (period total)",
+          "x": 16,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factactualledger[Headcount]"],
+          "altText": "Synthetic headcount values summed across selected fiscal periods; select one fiscal period in the slicer for a point-in-time census."
+        },
+        {
+          "type": "card",
+          "title": "FTE snapshots (period total)",
+          "x": 332,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factactualledger[FTE]"],
+          "precision": 1,
+          "altText": "Synthetic FTE values summed across selected fiscal periods; select one fiscal period in the slicer for point-in-time capacity."
+        },
+        {
+          "type": "card",
+          "title": "Payroll cost per FTE",
+          "x": 648,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "measures": ["factemployeecompensationsnapshot[Payroll Cost per FTE]"],
+          "precision": 1,
+          "altText": "Synthetic average annualized payroll cost for one FTE in the selected fiscal scope."
+        },
+        {
+          "type": "textbox",
+          "x": 964,
+          "y": 92,
+          "w": 300,
+          "h": 128,
+          "background": "#FFFFFF",
+          "text": "Organization, not demographics",
+          "fontSize": 13,
+          "subtext": "The model has job family and level, but no age or sex fields. Headcount/FTE snapshot totals become point-in-time when one fiscal period is selected.",
+          "subFontSize": 9
+        },
+        {
+          "type": "line",
+          "title": "Headcount and FTE snapshots across periods",
+          "x": 16,
+          "y": 236,
+          "w": 616,
+          "h": 248,
+          "category": "dimfiscalperiod[PeriodName]",
+          "measures": ["factactualledger[Headcount]", "factactualledger[FTE]"],
+          "sort": "asc",
+          "hideCategoryLabels": true,
+          "altText": "Synthetic headcount and FTE snapshot totals by department. Select one fiscal period to interpret this as a point-in-time census."
+        },
+        {
+          "type": "bar",
+          "title": "Payroll cost per FTE across job levels",
+          "x": 648,
+          "y": 236,
+          "w": 616,
+          "h": 248,
+          "category": "dimjobfamily[JobLevel]",
+          "measures": ["factemployeecompensationsnapshot[Payroll Cost per FTE]"],
+          "sort": "desc",
+          "altText": "Synthetic average payroll cost per FTE grouped by job level; it does not identify individual salaries."
+        },
+        {
+          "type": "table",
+          "title": "Department workforce snapshot",
+          "x": 16,
+          "y": 500,
+          "w": 616,
+          "h": 204,
+          "columns": ["dimdepartment[DepartmentName]"],
+          "measures": ["factactualledger[Headcount]", "factactualledger[FTE]"],
+          "sort": "desc",
+          "fontSize": 9,
+          "altText": "Grouped department headcount and FTE snapshots. Choose one fiscal period for point-in-time interpretation."
+        },
+        {
+          "type": "table",
+          "title": "Compensation by job family and level",
+          "x": 648,
+          "y": 500,
+          "w": 616,
+          "h": 204,
+          "columns": ["dimjobfamily[JobFamilyName]", "dimjobfamily[JobLevel]"],
+          "measures": ["factemployeecompensationsnapshot[Total Compensation]", "factemployeecompensationsnapshot[Payroll Cost per FTE]"],
+          "sort": "desc",
+          "fontSize": 9,
+          "altText": "Aggregate compensation and payroll per FTE grouped by job family and level; no employee rows or individual salaries are included."
+        }
+      ]
     }
   ]
 }

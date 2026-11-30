@@ -10,6 +10,9 @@ services:
       - http://localhost:5173
       - http://127.0.0.1:5173
       - https://extra-reach-179d6557f8-westcentralus.webapp.msit.fabricapps.net
+      - http://localhost:5174
+      - http://127.0.0.1:5174
+      - https://fine-isle-5b399c3ffe-centralus.webapp.fabricapps.net
   data:
     enabled: true
     dialect: mssql
@@ -20,5 +23,8 @@ services:
     folder: dist
     buildCommand: npm run build:fabric
     indexDocument: index.html
+    assetAccess: protected
+    embedded:
+      only: true
   functions:
     enabled: false

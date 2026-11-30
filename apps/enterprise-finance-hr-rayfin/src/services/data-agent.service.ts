@@ -25,7 +25,7 @@ export async function askPlanningQuestion(
     iqUrl = import.meta.env.VITE_FABRIC_IQ_URL,
 ): Promise<PlanningAnswer> {
     const prompt = question.trim();
-    if (!isFabricIqConfigured(iqUrl)) return askDataAgent(prompt, metrics);
+    if (!iqUrl?.trim()) return askDataAgent(prompt, metrics);
 
     // The new route (including its legacy fallback) accepts only approved aggregate prompts.
     if (!aggregateQuestions.some((approved) => approved === prompt)) {
@@ -43,6 +43,14 @@ export async function askPlanningQuestion(
 
 export function isDataAgentConfigured(url = import.meta.env.VITE_DATA_AGENT_URL): boolean {
     return Boolean(url?.trim());
+}
+
+export function dataAgentPortalUrl(workspaceId = import.meta.env.VITE_POWERBI_WORKSPACE_ID, agentId = import.meta.env.VITE_DATA_AGENT_ID): string | undefined {
+    const workspace = workspaceId?.trim() ?? "";
+    const agent = agentId?.trim() ?? "";
+    const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!guid.test(workspace) || !guid.test(agent)) return undefined;
+    return `https://app.fabric.microsoft.com/groups/${workspace}/aiskills/${agent}`;
 }
 
 export function localPlanningAnswer(question: string, metrics: PlanningMetrics): PlanningAnswer {
