@@ -1,0 +1,42 @@
+.finance-app .kpi-review-warning { display: flex; align-items: flex-start; gap: 12px; padding: 15px 17px; border: 1px solid #e8c58c; border-radius: 15px; background: #fff7e8; color: #70480e; font-size: 13px; line-height: 1.5; }
+.finance-app .kpi-review-warning > svg { flex: 0 0 auto; margin-top: 2px; }
+.finance-app .kpi-review-warning p { margin: 0; }
+.finance-app .kpi-review-layout { display: grid; grid-template-columns: minmax(210px,.7fr) minmax(0,1.3fr); gap: 16px; }
+.finance-app .kpi-picker { display: grid; align-content: start; gap: 8px; }
+.finance-app .kpi-choice { display: grid; gap: 5px; padding: 12px 14px; border: 1px solid var(--appearance-border); border-radius: 13px; background: var(--appearance-card); color: #23464a; text-align: left; }
+.finance-app .kpi-choice.selected { border-color: var(--appearance-accent); background: var(--appearance-soft); box-shadow: inset 0 0 0 1px var(--appearance-accent); }
+.finance-app .kpi-choice > span { display: flex; align-items: center; gap: 7px; color: var(--appearance-accent); font-size: 12px; font-weight: 750; }
+.finance-app .kpi-choice strong { overflow-wrap: anywhere; font: 800 17px 'Manrope',sans-serif; }
+.finance-app .kpi-choice small { color: #607279; font-size: 10px; }
+.finance-app .kpi-review-editor, .finance-app .kpi-review-history { display: grid; align-content: start; gap: 13px; min-width: 0; padding: 20px; border: 1px solid var(--appearance-border); border-radius: var(--appearance-rounding); background: var(--appearance-card); }
+.finance-app .kpi-review-editor > .eyebrow, .finance-app .kpi-history-heading .eyebrow { display: flex; align-items: center; gap: 7px; }
+.finance-app .kpi-review-editor h3, .finance-app .kpi-history-heading h3 { margin: 0; color: #23464a; font: 750 1.15rem 'Manrope',sans-serif; }
+.finance-app .kpi-observed { display: grid; gap: 4px; padding: 15px; border: 1px solid #dce8e4; border-radius: 12px; background: var(--appearance-surface); }
+.finance-app .kpi-observed > span { color: #64777b; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.finance-app .kpi-observed strong { color: #17383b; font: 800 clamp(1.45rem,2.7vw,2rem) 'Manrope',sans-serif; overflow-wrap: anywhere; }
+.finance-app .kpi-observed small, .finance-app .kpi-review-muted { color: #64777b; font-size: 11px; line-height: 1.45; }
+.finance-app .kpi-review-editor label { display: grid; gap: 6px; color: #36545a; font-size: 12px; font-weight: 700; }
+.finance-app .kpi-review-editor select, .finance-app .kpi-review-editor textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--appearance-border); border-radius: 10px; background: #fff; color: #172a35; font: inherit; }
+.finance-app .kpi-review-editor textarea { resize: vertical; line-height: 1.5; }
+.finance-app .kpi-review-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.finance-app .kpi-review-actions small { flex: 1 1 230px; color: #64777b; font-size: 10px; line-height: 1.4; }
+.finance-app .kpi-review-actions button, .finance-app .kpi-history-heading button { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--appearance-accent); border-radius: 10px; background: var(--appearance-accent); color: #fff; font-size: 12px; font-weight: 750; }
+.finance-app .kpi-review-actions button:disabled, .finance-app .kpi-history-heading button:disabled { opacity: .48; cursor: not-allowed; }
+.finance-app .kpi-review-message { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--appearance-soft); color: #254c47; font-size: 12px; line-height: 1.45; }
+.finance-app .kpi-review-history { gap: 12px; }
+.finance-app .kpi-history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.finance-app .kpi-history-heading > div > p:last-child { margin: 5px 0 0; color: #64777b; font-size: 11px; }
+.finance-app .kpi-history-heading button.secondary { background: white; color: var(--appearance-accent); }
+.finance-app .kpi-comment-list { display: grid; gap: 9px; }
+.finance-app .kpi-comment { display: grid; gap: 8px; padding: 13px 15px; border: 1px solid #e3ece9; border-radius: 12px; background: var(--appearance-surface); }
+.finance-app .kpi-comment header { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.finance-app .kpi-comment header strong { color: #315255; font-size: 12px; }
+.finance-app .kpi-comment time, .finance-app .kpi-comment > small { color: #708187; font-size: 10px; }
+.finance-app .kpi-comment > p { margin: 0; color: #354c52; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.finance-app .kpi-disposition { padding: 4px 8px; border-radius: 999px; background: #e2f1e9; color: #1d5e51; font-size: 10px; font-weight: 800; }
+.finance-app .kpi-disposition.disposition-needs-review { background: #fff1da; color: #80530b; }
+.finance-app .kpi-disposition.disposition-correction-suggested { background: #fdebe8; color: #913d32; }
+.finance-app .kpi-review-footnote { display: flex; align-items: flex-start; gap: 7px; margin: 0; color: #64777b; font-size: 11px; line-height: 1.45; }
+.finance-app .kpi-review-footnote svg { flex: 0 0 auto; color: var(--appearance-accent); }
+@media (max-width: 760px) { .finance-app .kpi-review-layout { grid-template-columns: 1fr; }.finance-app .kpi-picker { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 480px) { .finance-app .kpi-picker { grid-template-columns: 1fr; }.finance-app .kpi-review-actions { align-items: stretch; flex-direction: column; }.finance-app .kpi-review-actions button { justify-content: center; } }

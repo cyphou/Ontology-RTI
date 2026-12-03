@@ -45,7 +45,12 @@ describe('isolated access policy calculation', () => {
     expect(decision.roles).toEqual([role]);
     expect(decision.permissions).toEqual([...rolePermissions[role]]);
     for (const [otherRole, permissions] of Object.entries(rolePermissions)) {
-      if (otherRole !== role) for (const permission of permissions) expect(isAccessPermitted(decision, permission)).toBe(false);
+      if (otherRole !== role && role !== 'admin') {
+        for (const permission of permissions) {
+          if (otherRole === 'admin' && permission.startsWith('page.')) continue;
+          expect(isAccessPermitted(decision, permission)).toBe(false);
+        }
+      }
     }
   });
 
@@ -58,10 +63,15 @@ describe('isolated access policy calculation', () => {
     expect(isAccessPermitted(decision, 'policy.manage')).toBe(false);
   });
 
-  it('does not give an administrator implicit finance, HR, planning, or reader permissions', () => {
+  it('gives the app-admin role full page visibility, but no implicit proposal or review data rights', () => {
     const decision = resolveAccessPolicy(context([adminGroup]), config, now);
-    expect(decision).toEqual({ roles: ['admin'], permissions: ['policy.manage'] });
-    for (const permission of ['page.overview', 'page.finance', 'page.workforce', 'proposal.create', 'page.power-bi']) {
+    expect(decision.roles).toEqual(['admin']);
+    for (const permission of [
+      'page.overview', 'page.finance', 'page.workforce', 'page.planning', 'page.model-inputs',
+      'page.exceptions', 'page.graph', 'page.power-bi', 'page.ask-fabric-iq', 'page.security-status',
+      'page.administration', 'policy.manage',
+    ]) expect(isAccessPermitted(decision, permission)).toBe(true);
+    for (const permission of ['proposal.read', 'proposal.create', 'proposal.delete', 'review.approve']) {
       expect(isAccessPermitted(decision, permission)).toBe(false);
     }
   });
@@ -93,7 +103,8 @@ describe('isolated access policy calculation', () => {
 
   it('keeps assistant access and undefined operations ungranted for every role', () => {
     const decision = resolveAccessPolicy(context([readerGroup, financeGroup, adminGroup]), config, now);
-    expect(isAccessPermitted(decision, 'page.ask-fabric-iq')).toBe(false);
+    // The app admin can see every page, but page visibility does not grant data CRUD.
+    expect(isAccessPermitted(decision, 'page.ask-fabric-iq')).toBe(true);
     expect(isAccessPermitted(decision, 'proposal.delete')).toBe(false);
     expect(isAccessPermitted(decision, 'review.approve')).toBe(false);
   });

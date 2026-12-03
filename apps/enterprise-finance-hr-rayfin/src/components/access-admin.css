@@ -1,0 +1,41 @@
+.access-admin-nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px; border: 1px solid #dce8e4; border-radius: 14px; background: rgba(255,255,255,.78); }
+.access-admin-nav button { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 9px 13px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: #53656a; font-weight: 650; }
+.access-admin-nav button:hover { background: #eef7f3; color: #075957; }
+.access-admin-nav button.active { border-color: #cce4dc; background: #e4f3ee; color: #075957; }
+.access-admin-warning { display: flex; align-items: flex-start; gap: 13px; padding: 17px 19px; border: 1px solid #e8c58c; border-radius: 16px; background: #fff7e8; color: #70480e; }
+.access-admin-warning > svg { flex: 0 0 auto; margin-top: 2px; }
+.access-admin-warning strong { font-family: 'Manrope', sans-serif; }
+.access-admin-warning p { margin: 5px 0 0; font-size: 13px; line-height: 1.5; }
+.access-admin-card { display: grid; gap: 15px; padding: clamp(17px,2.4vw,25px); border: 1px solid #dce8e4; border-radius: 20px; background: rgba(255,255,255,.94); box-shadow: 0 10px 28px rgba(24,56,61,.05); }
+.access-admin-section-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.access-admin-section-heading h3 { margin: 0; color: #23464a; font: 750 1.15rem 'Manrope', sans-serif; }
+.access-admin-badge { padding: 6px 9px; border: 1px solid #e8e4d7; border-radius: 999px; background: #fbf8ef; color: #6d6242; font-size: 11px; font-weight: 700; }
+.access-admin-muted { margin: 0; color: #607279; font-size: 13px; line-height: 1.55; }
+.access-group-list, .access-role-list { display: grid; gap: 9px; }
+.access-group-row { display: grid; grid-template-columns: 40px minmax(150px,1fr) minmax(175px,.7fr); align-items: center; gap: 13px; padding: 13px; border: 1px solid #e3ece9; border-radius: 14px; background: #fbfdfc; }
+.access-group-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 12px; background: #e8f4ee; color: #087c78; }
+.access-group-row > div { display: grid; gap: 4px; min-width: 0; }
+.access-group-row strong, .access-role-row strong { overflow-wrap: anywhere; color: #29484b; font-size: 13px; }
+.access-group-row small { color: #718187; font-size: 11px; }
+.access-group-row label { display: grid; gap: 5px; color: #627377; font-size: 10px; font-weight: 750; text-transform: uppercase; }
+.access-group-row select { width: 100%; padding: 8px 9px; border: 1px solid #cbdcd7; border-radius: 9px; background: white; color: #344f52; font-size: 12px; text-transform: none; }
+.access-draft-summary { padding: 14px 16px; border: 1px solid #cbd9ed; border-radius: 13px; background: #f3f7fd; color: #355177; font-size: 12px; }
+.access-draft-summary > strong { display: flex; align-items: center; gap: 7px; }
+.access-draft-summary ul { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 10px 0; padding-left: 18px; }
+.access-draft-summary p { margin: 0; line-height: 1.45; }
+.access-admin-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.access-admin-actions button { display: inline-flex; align-items: center; gap: 7px; padding: 9px 12px; border: 1px solid #087c78; border-radius: 10px; background: #087c78; color: #fff; font-size: 12px; font-weight: 700; }
+.access-admin-actions button.secondary { background: white; color: #087c78; }
+.access-admin-actions button:disabled { cursor: not-allowed; opacity: .48; }
+.access-admin-notice { margin: 0; color: #64777b; font-size: 12px; }
+.access-admin-empty { display: grid; justify-items: center; gap: 9px; padding: 38px 20px; border: 1px dashed #cbdcd7; border-radius: 15px; background: #f9fcfa; color: #65777a; text-align: center; }
+.access-admin-empty svg { color: #789892; }
+.access-admin-empty strong { color: #315255; }
+.access-admin-empty p { max-width: 580px; margin: 0; font-size: 13px; line-height: 1.5; }
+.access-role-row { display: grid; grid-template-columns: minmax(120px,.5fr) minmax(0,1.5fr); gap: 14px; padding: 13px; border-bottom: 1px solid #e5eeeb; }
+.access-role-row span { color: #607279; font-size: 12px; line-height: 1.45; }
+@media (max-width: 640px) {
+  .access-group-row { grid-template-columns: 38px minmax(0,1fr); }
+  .access-group-row label { grid-column: 2; }
+  .access-role-row { grid-template-columns: 1fr; gap: 5px; }
+}

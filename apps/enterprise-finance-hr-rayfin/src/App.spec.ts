@@ -21,7 +21,7 @@ describe('people planning overview', () => {
     expect(html).toContain('aria-label="Enterprise Overview view"');
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toContain('role="tabpanel"');
-    for (const view of ['Finance', 'Workforce', 'Planning', 'Model inputs', 'Exceptions', 'Graph', 'Power BI', 'Ask Fabric IQ', 'Security status']) {
+    for (const view of ['Finance', 'Workforce', 'Planning', 'KPI review', 'Model inputs', 'Exceptions', 'Graph', 'Power BI', 'Ask Fabric IQ', 'Security status', 'Administration']) {
       expect(html).toContain(view);
     }
   });

@@ -20,13 +20,32 @@ Les noms ci-dessous sont des rôles fonctionnels proposés, pas des groupes cré
 | Finance | Finance, rapport Power BI | Permissions du modèle et du rapport vérifiées séparément |
 | RH | Workforce, Exceptions | Agrégats uniquement, suppression des petits groupes côté source |
 | Planificateurs | Planning, Model inputs : créer et consulter les propositions | Aucune modification du budget ou des effectifs approuvés |
-| Administrateurs de l’application | Administration des associations groupe → page et action | Ne confère pas automatiquement les droits RH, Finance, Power BI ou Entra |
+| Administrateurs de l’application | Visibilité de toutes les pages, y compris Administration | Les données restent soumises à des permissions distinctes ; aucun droit Entra ou CRUD n’est implicite |
+
+Le rôle `admin` préparé dans `src/security/access-policy.ts` accorde la visibilité des pages de
+l’application et l’accès futur à la console, mais pas `proposal.read`, `proposal.create`, `proposal.delete`
+ni l’approbation des revues. Cette matrice est un calculateur local non connecté et n’est donc pas
+une attribution effective. L’administrateur du workspace Fabric dispose de privilèges étendus au
+niveau du workspace selon le modèle Fabric ; l’application ne déduit pas le rôle applicatif de ce
+rôle workspace. Il faut configurer explicitement un groupe applicatif administrateur et vérifier
+les permissions directes/inclusives sur les éléments liés.
 
 L’accès à Ask Fabric IQ / Data Agent doit être défini séparément et rester désactivé dans l’application tant que la passerelle déléguée et les protections de données ne sont pas opérationnelles. L’administrateur ne doit pas obtenir implicitement l’accès aux données sensibles.
 
-## Page d’administration proposée
+## Interface d’administration actuellement publiée
 
-La page permettrait à un administrateur autorisé de consulter les groupes Entra existants et d’affecter des permissions prédéfinies aux pages et aux opérations. Elle ne gérerait pas les membres Entra par défaut. Les ajouts ou retraits de membres restent dans Entra ; cette opération nécessite une autorisation distincte et une décision explicite.
+L’application expose déjà l’onglet **Administration**, mais uniquement comme maquette informative :
+
+- **Groupes Entra** affiche les trois noms observés dans un inventaire en lecture seule : `AdminGroup`, `AdminFabric` et `FabricAdmin`. Ils sont tous non affectés par défaut. L’utilisateur peut choisir un rôle dans un brouillon React en mémoire, mais ce brouillon disparaît au rechargement et ne modifie aucun droit.
+- **Utilisateurs** affiche un état vide, car l’identité et les appartenances transitives ne sont pas reliées à l’interface.
+- **Rôles proposés** décrit les portées envisagées.
+- Le bouton d’enregistrement des règles reste désactivé. L’interface ne crée ni ne gère les groupes ou les membres Entra.
+
+Le rôle `admin` affiché est une proposition de rôle d’application, pas le rôle `Admin` du workspace Fabric ni un privilège Entra. Aucun de ces trois groupes n’est automatiquement promu administrateur. Les noms observés ne démontrent ni leur propriétaire, ni leur fonction, ni leur permission effective.
+
+## Page d’administration opérationnelle à construire
+
+La maquette devrait ensuite devenir une console permettant à un administrateur d’application autorisé de consulter les groupes Entra validés et d’affecter des permissions prédéfinies aux pages et opérations. Par défaut, elle ne gérera pas les membres Entra : ajouts et retraits de membres restent dans Entra et nécessitent une autorisation distincte.
 
 Une API serveur authentifiée doit enregistrer les changements, vérifier le rôle administrateur pour chaque appel, journaliser acteur, date, anciennes et nouvelles règles, et empêcher la suppression accidentelle du dernier administrateur. Les identifiants de groupe doivent être des object IDs stables du tenant ; ne jamais autoriser le navigateur à s’auto-attribuer un rôle ni utiliser un secret partagé côté client. Les modifications doivent être versionnées et testées contre les conflits concurrents. Une révocation doit s’appliquer après une durée documentée et courte ; invalider les caches de décision quand une règle change.
 

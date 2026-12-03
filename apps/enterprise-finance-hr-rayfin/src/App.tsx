@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { AlertTriangle, ArrowUpRight, BadgeDollarSign, BarChart3, BriefcaseBusiness, Cake, CalendarClock, CalendarDays, CalendarOff, ChartNoAxesCombined, ChartPie, CircleDollarSign, ClipboardCheck, DatabaseZap, FileSpreadsheet, GitBranch, HeartHandshake, LayoutDashboard, MessageCircleQuestion, Network, Plus, RefreshCw, Save, ShieldCheck, Sparkles, UserRoundPlus, Users, UsersRound, VenusAndMars } from 'lucide-react';
 import { attendanceSummary, syntheticAttendance } from './services/attendance.service';
 import { absenceSummary, suppressSmallGroup, syntheticAbsence } from './services/absence.service';
@@ -19,21 +19,36 @@ import { PlanningWritebackPanel, type PlanningWritebackInput } from './component
 import { PowerBIReport } from './components/PowerBIReport';
 import { ModelInputsPanel } from './components/ModelInputsPanel';
 import { SecurityStatus } from './components/SecurityStatus';
+import { AccessAdminPanel } from './components/AccessAdminPanel';
+import './components/access-admin.css';
+import { AppearanceSettings } from './components/AppearanceSettings';
+import { defaultAppearancePreferences, loadAppearancePreferences, resetAppearancePreferences, saveAppearancePreferences, type AppearancePreferences, type DemoProfile } from './services/appearance-preferences.service';
+import './appearance.css';
+import './components/kpi-review.css';
+import { ProfileSwitcher } from './components/ProfileSwitcher';
+import { KpiReviewPanel } from './components/KpiReviewPanel';
+import { ViewCustomization } from './components/ViewCustomization';
+import { PersonalizationMenu } from './components/PersonalizationMenu';
+import { PersonalizationTransfer } from './components/PersonalizationTransfer';
+import { ProfileLayoutCopy } from './components/ProfileLayoutCopy';
+import type { PersonalizationSettings } from './services/personalization-transfer.service';
+import { defaultViewLayout, loadProfileLayouts, normalizeViewLayout, saveProfileLayouts, type PlanningView, type ViewLayout } from './services/view-customization.service';
 
-const tabs = ['Enterprise Overview', 'Finance', 'Workforce', 'Planning', 'Model inputs', 'Exceptions', 'Graph', 'Power BI', 'Ask Fabric IQ', 'Security status'] as const;
-type Tab = (typeof tabs)[number];
+type Tab = PlanningView;
 
 const tabIcons: Record<Tab, typeof Users> = {
   'Enterprise Overview': LayoutDashboard,
   Finance: BadgeDollarSign,
   Workforce: UsersRound,
   Planning: ClipboardCheck,
+  'KPI review': ChartNoAxesCombined,
   'Model inputs': FileSpreadsheet,
   Exceptions: CalendarOff,
   Graph: Network,
   'Power BI': BarChart3,
   'Ask Fabric IQ': MessageCircleQuestion,
   'Security status': ShieldCheck,
+  Administration: Users,
 };
 
 function money(value: number): string {
@@ -48,14 +63,53 @@ function Heading({ eyebrow, title, detail }: { eyebrow: string; title: string; d
   return <div className="section-heading"><p className="eyebrow">{eyebrow}</p><h2>{title}</h2><p>{detail}</p></div>;
 }
 
-function PlanningPulse({ metrics, window, onWindowChange }: { metrics: PlanningMetricsResult['metrics']; window: PlanningWindow; onWindowChange: (value: PlanningWindow) => void }) {
+function PlanningPulse({ metrics, window, onWindowChange, layout }: { metrics: PlanningMetricsResult['metrics']; window: PlanningWindow; onWindowChange: (value: PlanningWindow) => void; layout: ViewLayout }) {
   const series = buildPlanningSeries(metrics, window);
   const maximum = seriesMax(series);
+  if (!layout.visuals.trend) return null;
+  if (layout.trendMode === 'table') return <div className="planning-pulse"><div className="pulse-header"><h3>Budget, actual and forecast</h3><div className="window-picker" aria-label="Planning time window">{([3, 6, 12] as PlanningWindow[]).map((value) => <button key={value} type="button" className={window === value ? 'active' : ''} aria-pressed={window === value} onClick={() => onWindowChange(value)}>{value}M</button>)}</div></div><div className="planning-table-scroll"><table className="planning-trend-table"><caption>Tendance de planification · mêmes données que l’histogramme</caption><thead><tr><th scope="col">Période</th><th scope="col">Budget</th><th scope="col">Réalisé</th><th scope="col">Prévision</th><th scope="col">Écart</th></tr></thead><tbody>{series.map((point) => <tr key={point.label}><th scope="row">{point.label}</th><td>{money(point.budget)}</td><td>{money(point.actual)}</td><td>{money(point.forecast)}</td><td>{money(point.variance)}</td></tr>)}</tbody></table></div></div>;
   return <div className="planning-pulse"><div className="pulse-header"><div><p className="eyebrow">ROLLING PLAN PULSE</p><h3>Budget, actual and forecast</h3></div><div className="window-picker" aria-label="Planning time window">{([3, 6, 12] as PlanningWindow[]).map((value) => <button key={value} type="button" className={window === value ? 'active' : ''} aria-pressed={window === value} onClick={() => onWindowChange(value)}>{value}M</button>)}</div></div><div className="pulse-legend"><span><i className="legend-budget" />Budget</span><span><i className="legend-actual" />Actual</span><span><i className="legend-forecast" />Forecast</span></div><div className="pulse-chart" aria-label={`${window}-month budget actual and forecast chart`}>{series.map((point) => <div className="pulse-column" key={point.label}><div className="bars"><span className="bar bar-budget" style={{ height: `${point.budget / maximum * 100}%` }} title={`${point.label} budget ${money(point.budget)}`} /><span className="bar bar-actual" style={{ height: `${point.actual / maximum * 100}%` }} title={`${point.label} actual ${money(point.actual)}`} /><span className="bar bar-forecast" style={{ height: `${point.forecast / maximum * 100}%` }} title={`${point.label} forecast ${money(point.forecast)}`} /></div><strong>{point.label}</strong><small className={point.variance > 0 ? 'over-plan' : 'under-plan'}>{point.variance > 0 ? '+' : ''}{money(point.variance)}</small></div>)}</div></div>;
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('Enterprise Overview');
+  const [appearance, setAppearance] = useState(loadAppearancePreferences);
+  const [customization, setCustomization] = useState(loadProfileLayouts);
+  const profile = appearance.preferences.demoProfile;
+  const layout = customization.layouts[profile] ?? defaultViewLayout(profile);
+  const tabs = layout.tabOrder.filter((item) => !layout.hiddenTabs.includes(item));
+  const [activeTab, setActiveTab] = useState<Tab>(() => layout.startView);
+  const tab = tabs.includes(activeTab) ? activeTab : 'Enterprise Overview';
+  function changeLayout(next: ViewLayout): boolean {
+    const safe = normalizeViewLayout(next, profile);
+    const layouts = { ...customization.layouts, [profile]: safe };
+    const saved = saveProfileLayouts(layouts);
+    setCustomization({ layouts, storageAvailable: saved });
+    if (safe.hiddenTabs.includes(activeTab)) setActiveTab('Enterprise Overview');
+    return saved;
+  }
+  function setTab(next: Tab) {
+    if (layout.hiddenTabs.includes(next)) changeLayout({ ...layout, hiddenTabs: layout.hiddenTabs.filter((item) => item !== next) });
+    setActiveTab(next);
+  }
+  function changeAppearance(preferences: AppearancePreferences) {
+    setAppearance({ preferences, storageAvailable: saveAppearancePreferences(preferences) });
+  }
+  function changeDemoProfile(profile: DemoProfile) {
+    changeAppearance({ ...appearance.preferences, demoProfile: profile });
+    setActiveTab((customization.layouts[profile] ?? defaultViewLayout(profile)).startView);
+  }
+  function importPersonalization(settings: PersonalizationSettings): boolean {
+    const appearanceSaved = saveAppearancePreferences(settings.appearance);
+    const layoutsSaved = saveProfileLayouts(settings.layouts);
+    setAppearance({ preferences: settings.appearance, storageAvailable: appearanceSaved });
+    setCustomization({ layouts: settings.layouts, storageAvailable: layoutsSaved });
+    setActiveTab((settings.layouts[settings.appearance.demoProfile] ?? defaultViewLayout(settings.appearance.demoProfile)).startView);
+    return appearanceSaved && layoutsSaved;
+  }
+  function resetAppearance() {
+    setAppearance({ preferences: { ...defaultAppearancePreferences }, storageAvailable: resetAppearancePreferences() });
+    setTab('Enterprise Overview');
+  }
   const fabricIqConfigured = isFabricIqConfigured();
   const dataAgentConfigured = isDataAgentConfigured();
   const agentPortalUrl = dataAgentPortalUrl();
@@ -178,35 +232,55 @@ export default function App() {
     }
   }
 
-  return <main>
+  const appearanceStyle = {
+    '--appearance-gap': `${12 * appearance.preferences.spacing / 100}px`,
+    '--appearance-compact-gap': `${8 * appearance.preferences.spacing / 100}px`,
+    '--appearance-compact-padding': `${13 * appearance.preferences.spacing / 100}px`,
+    '--appearance-card-padding': `${18 * appearance.preferences.spacing / 100}px`,
+    '--appearance-workspace-padding': `${26 * appearance.preferences.spacing / 100}px`,
+    '--appearance-rounding': `${appearance.preferences.rounding}px`,
+    '--view-chart-height': `${layout.chartHeight}px`,
+  } as CSSProperties;
+
+  return <main className="finance-app" style={appearanceStyle} data-palette={appearance.preferences.palette} data-density={appearance.preferences.density} data-reduced-motion={appearance.preferences.reducedMotion} data-demo-profile={appearance.preferences.demoProfile} data-kpi-columns={layout.kpiColumns} data-card-style={layout.cardStyle} data-metric-icons={layout.showMetricIcons}>
     <header className="app-header">
       <div className="brand-lockup">
         <div className="brand-mark" aria-hidden="true"><HeartHandshake size={30} strokeWidth={1.7} /></div>
         <div className="brand-copy"><p className="brand-name">NORTHSTAR <span>PLANNING</span></p><p className="eyebrow">PEOPLE + FINANCE / {data.state.toUpperCase()}</p><h1>Finance + Workforce Planning</h1><p className="header-intro">A clearer picture of people, capacity and planning.</p><p className="sub">{data.message}. Synthetic, aggregate measures only. No automated HR decisions.</p></div>
       </div>
-      <div className="header-actions"><div className={`connection-state state-${data.state}`}><span className="state-dot" />{data.state === 'live' ? 'Fabric live' : data.state === 'error' ? 'Review data connection' : 'Synthetic preview'}</div><button className="icon-button" type="button" title="Refresh aggregate planning data" aria-label="Refresh aggregate planning data" onClick={() => void refresh()}><RefreshCw className={loading ? 'spinning' : ''} size={18} aria-hidden="true" /></button><span className="role"><ShieldCheck size={17} aria-hidden="true" /> Aggregate-only reporting</span></div>
+      <div className="header-actions"><div className={`connection-state state-${data.state}`}><span className="state-dot" />{data.state === 'live' ? 'Fabric live' : data.state === 'error' ? 'Review data connection' : 'Synthetic preview'}</div><button className="icon-button" type="button" title="Refresh aggregate planning data" aria-label="Refresh aggregate planning data" onClick={() => void refresh()}><RefreshCw className={loading ? 'spinning' : ''} size={18} aria-hidden="true" /></button><span className="role"><ShieldCheck size={17} aria-hidden="true" /> Aggregate-only reporting</span>
+        <PersonalizationMenu>
+          <ProfileSwitcher profile={appearance.preferences.demoProfile} onChange={changeDemoProfile} />
+          <AppearanceSettings preferences={appearance.preferences} storageAvailable={appearance.storageAvailable} onChange={changeAppearance} onReset={resetAppearance} />
+          <ViewCustomization profile={profile} layout={layout} storageAvailable={customization.storageAvailable} onChange={changeLayout} />
+          <ProfileLayoutCopy key={profile} profile={profile} layouts={customization.layouts} onApply={changeLayout} />
+          <PersonalizationTransfer settings={{ appearance: appearance.preferences, layouts: customization.layouts }} onApply={importPersonalization} />
+        </PersonalizationMenu>
+      </div>
     </header>
     <nav className="view-nav" aria-label="Enterprise planning views">{tabs.map((item) => { const Icon = tabIcons[item]; return <button className={tab === item ? 'active' : ''} key={item} type="button" aria-current={tab === item ? 'page' : undefined} onClick={() => setTab(item)}><Icon size={16} aria-hidden="true" />{item}</button>; })}</nav>
-    <section className="metrics" aria-label="Enterprise planning metrics"><Metric icon={BriefcaseBusiness} label="Actual spend" value={money(metrics.actual)} note={`${metrics.variancePercent.toFixed(1)}% to budget`} /><Metric icon={UsersRound} label="Planned workforce" value={`${metrics.fte.toFixed(1)} FTE`} note="Capacity planning measure" tone="ink" /><Metric icon={BadgeDollarSign} label="Total compensation" value={money(syntheticCompensation.total)} note="Demo · aggregate payroll and benefits" tone="gold" /><Metric icon={UserRoundPlus} label="Open demand" value={`${recruitment.openings} roles`} note="Demo · recruitment pipeline aggregate" tone="coral" /></section>
+    {layout.visuals.metrics && <section className="metrics" aria-label="Enterprise planning metrics"><Metric icon={BriefcaseBusiness} label="Actual spend" value={money(metrics.actual)} note={`${metrics.variancePercent.toFixed(1)}% to budget`} /><Metric icon={UsersRound} label="Planned workforce" value={`${metrics.fte.toFixed(1)} FTE`} note="Capacity planning measure" tone="ink" /><Metric icon={BadgeDollarSign} label="Total compensation" value={money(syntheticCompensation.total)} note="Demo · aggregate payroll and benefits" tone="gold" /><Metric icon={UserRoundPlus} label="Open demand" value={`${recruitment.openings} roles`} note="Demo · recruitment pipeline aggregate" tone="coral" /></section>}
     <section className="workspace" aria-label={`${tab} view`}>
       {tab === 'Enterprise Overview' && <div className="overview-layout">
         <div className="overview-heading"><Heading eyebrow="PEOPLE + BUSINESS" title="Enterprise overview" detail="Explore the signals connecting your workforce and financial plan." /><div className="overview-context"><UsersRound size={18} aria-hidden="true" /><span>Aggregate perspective<small>Choose a signal to review</small></span></div></div>
-        <div className="signal-grid">
+        {layout.visuals.signals && <div className="signal-grid">
           <button className="signal signal-finance" type="button" onClick={() => { setTab('Planning'); setSelectedDecisionId('spend'); }}><span className="signal-top"><span className="signal-icon"><BarChart3 size={20} aria-hidden="true" /></span><span className="signal-category">FINANCE</span></span><strong>{money(metrics.variance)}</strong><p>Current spend variance</p><span className="signal-action">Review signal <ArrowUpRight size={15} aria-hidden="true" /></span></button>
           <button className="signal signal-capacity" type="button" onClick={() => { setTab('Planning'); setSelectedDecisionId('capacity'); }}><span className="signal-top"><span className="signal-icon"><CalendarClock size={20} aria-hidden="true" /></span><span className="signal-category">CAPACITY · DEMO</span></span><strong>{(attendance.attendanceRate * 100).toFixed(1)}%</strong><p>Approved hours to schedule</p><span className="signal-action">Review signal <ArrowUpRight size={15} aria-hidden="true" /></span></button>
           <button className="signal signal-absence" type="button" onClick={() => { setTab('Planning'); setSelectedDecisionId('absence'); }}><span className="signal-top"><span className="signal-icon"><Users size={20} aria-hidden="true" /></span><span className="signal-category">ABSENCE · DEMO</span></span><strong>{absence.absenceDays.toFixed(1)} days</strong><p>Aggregate planning impact</p><span className="signal-action">Review signal <ArrowUpRight size={15} aria-hidden="true" /></span></button>
           <button className="signal signal-recruitment" type="button" onClick={() => { setTab('Planning'); setSelectedDecisionId('recruitment'); }}><span className="signal-top"><span className="signal-icon"><UserRoundPlus size={20} aria-hidden="true" /></span><span className="signal-category">RECRUITMENT · DEMO</span></span><strong>{recruitment.openings}</strong><p>Open capacity roles</p><span className="signal-action">Review signal <ArrowUpRight size={15} aria-hidden="true" /></span></button>
-        </div>
-        <PlanningPulse metrics={metrics} window={planningWindow} onWindowChange={setPlanningWindow} /><div className="planning-map" aria-label="Aggregate planning map"><span>Legal entity</span><GitBranch size={18} aria-hidden="true" /><span>Business unit</span><GitBranch size={18} aria-hidden="true" /><span>Cost center</span><GitBranch size={18} aria-hidden="true" /><span>Department portfolio</span><GitBranch size={18} aria-hidden="true" /><strong>{decisions.length} review signals</strong></div>
+        </div>}
+        <PlanningPulse metrics={metrics} window={planningWindow} onWindowChange={setPlanningWindow} layout={layout} />{layout.visuals.map && <div className="planning-map" aria-label="Aggregate planning map"><span>Legal entity</span><GitBranch size={18} aria-hidden="true" /><span>Business unit</span><GitBranch size={18} aria-hidden="true" /><span>Cost center</span><GitBranch size={18} aria-hidden="true" /><span>Department portfolio</span><GitBranch size={18} aria-hidden="true" /><strong>{decisions.length} review signals</strong></div>}
       </div>}
-      {tab === 'Finance' && <div className="view-layout"><Heading eyebrow="COMPENSATION" title="Compensation planning" detail="Aggregate payroll, reward and cost-per-FTE signals. No employee pay is displayed." /><div className="metric-row"><Metric icon={CircleDollarSign} label="Total compensation" value={money(syntheticCompensation.total)} note="Payroll and benefits aggregate" /><Metric icon={BarChart3} label="Cost per FTE" value={money(compensation.payrollCostPerFte)} note="Blended enterprise measure" tone="gold" /><Metric icon={AlertTriangle} label="Salary plan variance" value={money(compensation.salaryPlanVariance)} note="Against approved plan" tone="coral" /></div><PlanningPulse metrics={metrics} window={planningWindow} onWindowChange={setPlanningWindow} /></div>}
+      {tab === 'Finance' && <div className="view-layout"><Heading eyebrow="COMPENSATION" title="Compensation planning" detail="Aggregate payroll, reward and cost-per-FTE signals. No employee pay is displayed." /><div className="metric-row"><Metric icon={CircleDollarSign} label="Total compensation" value={money(syntheticCompensation.total)} note="Payroll and benefits aggregate" /><Metric icon={BarChart3} label="Cost per FTE" value={money(compensation.payrollCostPerFte)} note="Blended enterprise measure" tone="gold" /><Metric icon={AlertTriangle} label="Salary plan variance" value={money(compensation.salaryPlanVariance)} note="Against approved plan" tone="coral" /></div><PlanningPulse metrics={metrics} window={planningWindow} onWindowChange={setPlanningWindow} layout={layout} /></div>}
       {tab === 'Workforce' && <div className="view-layout"><Heading eyebrow="WORKFORCE INTELLIGENCE" title="Attrition and workforce movement" detail="A governed aggregate report for headcount movement, retention signals and workforce capacity." /><WorkforceDashboard window={workforceWindow} department={workforceDepartment} onWindowChange={setWorkforceWindow} onDepartmentChange={setWorkforceDepartment} /><HRIndicators compensation={syntheticCompensation} employeeCount={1260} /></div>}
       {tab === 'Planning' && <div className="planning view-layout"><Heading eyebrow="AGGREGATE DECISION WORKSPACE" title="Planning map and review queue" detail="Select a portfolio signal, compare an aggregate scenario, then record a human review. No worker-level action is available." /><div className="decision-layout"><aside className="decision-queue" aria-label="Planning decision queue"><p className="eyebrow">REVIEW QUEUE</p>{decisions.map((decision) => <button type="button" className={selectedDecision?.id === decision.id ? 'selected' : ''} key={decision.id} onClick={() => setSelectedDecisionId(decision.id)}><span>{decision.status}</span><strong>{decision.scopeLabel}</strong><small>{decision.recommendedNextStep}</small></button>)}</aside><div className="decision-detail">{selectedDecision ? <><p className="eyebrow">{selectedDecision.status.toUpperCase()}</p><h3>{selectedDecision.scopeLabel}</h3><ul>{selectedDecision.evidence.map((item) => <li key={item}>{item}</li>)}</ul><p>{selectedDecision.recommendedNextStep}</p></> : <p>No privacy-safe decision signal is available.</p>}</div></div><div className="stepper">{(Object.keys(planningDemoSteps) as PlanningDemoStep[]).map((step, index) => <button type="button" className={demoStep === step ? 'active' : ''} key={step} onClick={() => setDemoStep(step)}><span>{index + 1}</span>{planningDemoSteps[step].title}</button>)}</div><p>{planningDemoSteps[demoStep].detail}</p>{demoStep === 'scenario' && <div className="comparison"><label htmlFor="scenario">Synthetic planning assumption<select id="scenario" value={selectedScenarioId} onChange={(event) => setSelectedScenarioId(event.target.value)}>{planningDemoScenarios.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><p>{scenario.rationale}</p><div className="comparison-grid"><div><span>BASELINE</span><strong>{money(metrics.forecast)}</strong><small>{metrics.fte.toFixed(1)} aggregate FTE</small></div><div><span>SCENARIO</span><strong>{money(outcome.projectedSpend)}</strong><small>{outcome.projectedFte.toFixed(1)} aggregate FTE</small></div><div><span>TO BUDGET</span><strong>{money(outcome.projectedVariance)}</strong><small>Human review required</small></div></div></div>}<p>Scenario status: <strong>{selectedDecision?.status ?? 'new'}</strong>. This is a planning disposition only; no employment decision is generated.</p></div>}
       {tab === 'Exceptions' && <div className="view-layout"><Heading eyebrow="OPERATIONS REVIEW" title="Absence, recruitment & data quality" detail="Only aggregate signals are shown, with small-group suppression." /><div className="exception-grid"><article><div className="panel-label"><CalendarClock size={18} /> ABSENCE</div><strong>{absenceVisible ? `${absence.absenceDays.toFixed(1)} days` : 'Suppressed'}</strong><p>{absenceVisible ? `${(absence.absenceRate * 100).toFixed(1)}% of scheduled hours.` : 'Below the minimum group threshold.'}</p></article><article><div className="panel-label"><UserRoundPlus size={18} /> RECRUITMENT</div><strong>{recruitment.openings} openings</strong><p>{recruitment.activeCandidates} aggregate candidates. {requiresAttention(syntheticRecruitment) ? 'Coverage needs review.' : 'Coverage is within threshold.'}</p></article><article><div className="panel-label"><DatabaseZap size={18} /> DATA QUALITY</div><strong>Ready for review</strong><p>Planning measures are complete; small groups and all detail-level HR records are excluded.</p></article></div></div>}
       {tab === 'Graph' && <div className="view-layout"><Heading eyebrow="CONTEXT EXPLORER" title="Enterprise planning graph" detail="Select a domain or signal to inspect its evidence and open the corresponding decision view." /><GraphExplorer metrics={metrics} workforce={workforce} recruitment={recruitment} decisionCount={decisions.length} onNavigate={setTab} /></div>}
+      {tab === 'KPI review' && <KpiReviewPanel data={data} client={writebackClient} />}
       {tab === 'Model inputs' && <ModelInputsPanel data={data} client={writebackClient} onRefresh={() => void refresh()} loading={loading} />}
       {tab === 'Power BI' && <PowerBIReport />}
       {tab === 'Security status' && <SecurityStatus />}
+      {tab === 'Administration' && <AccessAdminPanel />}
       {tab === 'Ask Fabric IQ' && <div className="ask view-layout">
         <Heading eyebrow="GOVERNED Q&A" title="Ask Fabric IQ" detail={fabricIqConfigured
           ? 'Choose an approved aggregate question for Power BI Fabric IQ.'

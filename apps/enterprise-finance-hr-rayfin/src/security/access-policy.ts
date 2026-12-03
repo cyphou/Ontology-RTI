@@ -7,7 +7,11 @@ export const rolePermissions = {
   finance: ['page.finance', 'page.power-bi'],
   hr: ['page.workforce', 'page.exceptions'],
   planner: ['page.planning', 'page.model-inputs', 'proposal.read', 'proposal.create'],
-  admin: ['policy.manage'],
+  admin: [
+    'page.overview', 'page.finance', 'page.workforce', 'page.planning', 'page.model-inputs',
+    'page.exceptions', 'page.graph', 'page.power-bi', 'page.ask-fabric-iq', 'page.security-status',
+    'page.administration', 'policy.manage',
+  ],
 } as const;
 
 export type AccessRole = keyof typeof rolePermissions;
