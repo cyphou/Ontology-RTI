@@ -278,6 +278,15 @@ flowchart TB
 
 ## :building_construction: Architecture
 
+### Enterprise Finance + HR application boundaries
+
+The HR Rayfin app separates **semantic-model DAX reads**, **operational SQL write-back** and
+**browser-only personalization**. Scenarios, model-input proposals and KPI review comments are
+stored through the Rayfin data API, not written into the Direct Lake facts or existing report.
+Demo profiles customize navigation and visuals; they are not authorization roles. See the
+[Finance + HR architecture](apps/enterprise-finance-hr-rayfin/ARCHITECTURE.md) for diagrams,
+component responsibilities, declared permissions and integrations still requiring verification.
+
 ### :open_file_folder: Project Structure
 
 ```
@@ -999,12 +1008,13 @@ flowchart LR
 ## :globe_with_meridians: Fabric Apps (browser digital twins)
 
 Beyond the PowerShell/Python deployment engine, the repo ships **browser-based front-ends** under
-`apps/`, each built on **Fabric Rayfin** (React 19 + Vite + Three.js + Vitest). The three industrial
+`apps/`, built on **Fabric Rayfin** (React 19 + Vite + Vitest, with Three.js for the industrial apps). The three industrial
 apps render live telemetry on a geospatial 3D map, expose per-asset digital twins, and answer
 natural-language questions ("Ask Fabric IQ"); the Finance + HR app is a planning front-end with
-aggregate-only views. All ship **fallback-safe**: with no Fabric connection configured they run on a
-synthetic data generator, and they light up real data the moment the connection aliases
-(`VITE_LIVE_TELEMETRY_MODEL`, `VITE_DATA_AGENT_URL`) are set.
+aggregate-only views, operational SQL proposals/comments and local profile personalization.
+They ship **fallback-safe** with synthetic data when no live connection is available. Model aliases
+enable attempted live reads; successful authenticated queries are required to establish live data.
+Q&A gateway configuration is separate from semantic-model connectivity and must be verified independently.
 
 | Scenario / Domain | App | Semantic Model | Scope |
 |-------------------|-----|----------------|-------|
@@ -1015,7 +1025,7 @@ synthetic data generator, and they light up real data the moment the connection 
 
 **Refinery showcase:** [watch the Refinery Worldwide Rayfin demo video](apps/refinery-worldwide-rayfin/Refinery-video-demo.mp4)
 
-**Highlights (shared across the apps):**
+**Industrial app highlights (Wind / Solar / Refinery; not the HR planning app):**
 
 - :globe_with_meridians: **3D globe world map** — real 3D refinery / turbine / plant structures placed at their true lat/lon, colored by live status; drag to rotate, wheel to zoom, click a site to open its asset.
 - :cyclone: **Digital Twin hub** — per-asset 3D twin with an editable device graph, live signal meters, and an in-context site report, plus an **Operations & Orders** tab (ontology writeback, responder dispatch, work orders, L1/L2 escalation, and Ask Fabric IQ).

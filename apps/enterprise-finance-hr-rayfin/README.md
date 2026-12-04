@@ -1,5 +1,8 @@
 # Enterprise Finance + HR Rayfin App
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for runtime diagrams, the separate semantic-read / SQL-write
+paths, personalization storage, component ownership and current security/integration limits.
+
 The group-based access design and current implementation status are documented in [ACCESS-CONTROL-DESIGN.md](ACCESS-CONTROL-DESIGN.md). The published **Administration** tab is a preparation UI only; it does not apply or enforce permissions. Hiding navigation is not data security.
 
 ### Appearance preferences
